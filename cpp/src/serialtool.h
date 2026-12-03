@@ -12,6 +12,7 @@
 #include <QPair>
 #include <QVariantMap>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QPointer>
 
 #include "themes.h"
@@ -246,9 +247,10 @@ private:
     QString configPath() const;
     QJsonArray msGroupsToData() const;
     QVector<MsGroup> msGroupsFromArray(const QJsonArray& arr) const;  // 从 JSON 还原分组
-    void saveParams(bool silent);
+    void saveParams(bool silent);          // 读-改-写：只覆盖本实例改动过的键
     void loadParams(bool silent);
     void loadParamsInner(bool silent);
+    void refreshParamsFromDisk();          // 保存成功后按磁盘最新配置刷新界面
     void autoloadConfig();
 
     // ---------- 无边框窗口缩放 ----------
@@ -349,6 +351,10 @@ private:
     QString m_selectedFilePath;
     QDialog* m_settingsWin = nullptr;
     bool m_suppressApply = false;    // 程序化修改串口参数时抑制"自动重开"
+    QJsonObject m_savedConfig;       // 上次与磁盘同步的配置快照（用于 diff 出改动的键）
+    bool m_savingConfig = false;     // 正在写配置
+    bool m_loadingConfig = false;    // 正在读配置（期间控件信号触发的保存直接忽略）
+    bool m_refreshingConfig = false; // 保存后的刷新：只应用参数，不重建面板/不改编辑中的控件
     bool m_programScroll = false;    // 程序性滚动期间抑制"自动勾选暂停刷新"
     int m_lastScrollMax = 0;         // 上次 onRecvScroll 记录的滚动条最大值（识别 range 收缩 clamp）
     qint64 m_lastStatusTs = 0;

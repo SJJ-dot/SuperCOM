@@ -3230,6 +3230,8 @@ void SerialTool::onConfigFileChanged(const QString&) {
     m_msGroups = msGroupsFromArray(arr);
     if (m_activeMsGroup >= m_msGroups.size())
         m_activeMsGroup = m_msGroups.isEmpty() ? 0 : m_msGroups.size() - 1;
+    // 快照同步更新，避免下次保存把这些外部改动误判成本地改动再写回
+    m_savedConfig[QStringLiteral("ms_groups")] = arr;
     refreshMsRows();
 }
 
@@ -3710,6 +3712,9 @@ QJsonArray SerialTool::msGroupsToData() const {
 }
 
 void SerialTool::saveParams(bool silent) {
+    // 配置加载/保存过程中控件信号引起的保存一律忽略，避免互相覆盖
+    if (m_loadingConfig || m_savingConfig)
+        return;
     saveCurrentSendSlot();
     QJsonObject o;
     o[QStringLiteral("port")] = getSelectedPort();
@@ -3764,20 +3769,76 @@ void SerialTool::saveParams(bool silent) {
     o[QStringLiteral("panel_tab")] = m_msTabs->currentIndex();
     o[QStringLiteral("theme")] = m_theme;
     o[QStringLiteral("ignore_update_version")] = m_ignoreUpdateVersion;
+
+    // ---- 读-改-写：先读磁盘最新配置，只覆盖本实例改动过的键 ----
+    // 这样多个实例同时改不同参数时不会互相覆盖。
+    QJsonObject disk;
+    {
+        QFile rf(configPath());
+        if (rf.open(QIODevice::ReadOnly)) {
+            const QJsonDocument d = QJsonDocument::fromJson(rf.readAll());
+            rf.close();
+            if (d.isObject())
+                disk = d.object();
+        }
+    }
+    bool mineChanged = false;
+    bool remoteChanged = false;
+    for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
+        const QString key = it.key();
+        const QJsonValue oldVal = m_savedConfig.value(key);
+        const bool known = m_savedConfig.contains(key);
+        const bool iChanged = !known || oldVal != it.value();
+        if (iChanged) {
+            disk[key] = it.value();
+            mineChanged = true;
+        } else if (disk.contains(key) && disk.value(key) != oldVal) {
+            remoteChanged = true;   // 我没改，但磁盘上变了：别的实例改的
+        }
+    }
+    if (!mineChanged) {
+        // 本地无改动：只同步快照，必要时把别人的改动应用到界面
+        m_savedConfig = disk;
+        if (remoteChanged)
+            refreshParamsFromDisk();
+        return;
+    }
+
+    m_savingConfig = true;
     QFile f(configPath());
     if (!f.open(QIODevice::WriteOnly)) {
+        m_savingConfig = false;
         if (!silent)
             QMessageBox::critical(this, QStringLiteral("保存失败"), f.errorString());
         return;
     }
-    f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    f.write(QJsonDocument(disk).toJson(QJsonDocument::Indented));
     f.close();
+    m_savingConfig = false;
+
+    // 保存成功：刷新配置（快照与磁盘一致；别人的改动同步到界面）
+    m_savedConfig = disk;
+    if (remoteChanged)
+        refreshParamsFromDisk();
+}
+
+// 保存后按磁盘最新配置刷新界面（跳过会打断编辑的部分）
+void SerialTool::refreshParamsFromDisk() {
+    if (m_refreshingConfig || m_loadingConfig || m_savingConfig)
+        return;
+    m_refreshingConfig = true;
+    loadParams(true);
+    m_refreshingConfig = false;
+    // 刷新模式不改快捷命令面板：快照里保留当前内存值，避免下次保存误判为本地改动
+    m_savedConfig[QStringLiteral("ms_groups")] = msGroupsToData();
 }
 
 void SerialTool::loadParams(bool silent) {
+    m_loadingConfig = true;
     m_suppressApply = true;   // 配置加载期间不触发"自动重开"
     loadParamsInner(silent);
     m_suppressApply = false;
+    m_loadingConfig = false;
 }
 
 void SerialTool::loadParamsInner(bool silent) {
@@ -3844,6 +3905,8 @@ void SerialTool::loadParamsInner(bool silent) {
     }
     // 多字符串面板（分组）：优先读 ms_groups；无则把旧 ms_entries / quick_cmds
     // 迁移进一个默认分组，保证老配置不丢
+    // 保存后的刷新模式跳过：避免重建面板打断正在输入的单元格
+    if (!m_refreshingConfig) {
     m_msGroups.clear();
     m_cmdExportDir = o.value(QStringLiteral("cmd_export_dir")).toString();
     m_cmdImportDir = o.value(QStringLiteral("cmd_import_dir")).toString();
@@ -3930,6 +3993,7 @@ void SerialTool::loadParamsInner(bool silent) {
     while (m_searchHistory.size() > 30)
         m_searchHistory.removeLast();
     m_searchText = o.value(QStringLiteral("search_text")).toString();
+    }   // end if (!m_refreshingConfig)：面板/历史相关
     const QString ck = o.value(QStringLiteral("checksum")).toString(QStringLiteral("None"));
     if (sjj::CHECKSUMS.contains(ck))
         m_cmbChecksum->setCurrentText(ck);
@@ -3941,6 +4005,9 @@ void SerialTool::loadParamsInner(bool silent) {
     const QString enc = o.value(QStringLiteral("encoding")).toString(QStringLiteral("UTF-8"));
     if (sjj::ENCODINGS.contains(enc))
         m_cmbEncoding->setCurrentText(enc);
+    // 以下会重置发送框内容 / 窗口尺寸 / 面板显隐，保存后的刷新模式跳过，
+    // 否则会把用户正在编辑的草稿冲掉
+    if (!m_refreshingConfig) {
     m_lastSendText = o.value(QStringLiteral("last_send_text")).toString();
     m_lastSendHex = o.value(QStringLiteral("last_send_hex")).toString();
     m_sendHexPrev = m_chkSendHex->isChecked();
@@ -3967,7 +4034,10 @@ void SerialTool::loadParamsInner(bool silent) {
         m_msPanel->show();
     else
         m_msPanel->hide();
+    }
     refreshStatus();
+    // 记录本次读到的磁盘配置，作为下次"哪些键被改过"的比较基准
+    m_savedConfig = o;
 }
 
 void SerialTool::autoloadConfig() {
