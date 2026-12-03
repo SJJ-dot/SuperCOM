@@ -1574,24 +1574,16 @@ void Oscilloscope::feed(const QString& text, const QByteArray& raw) {
     // 一次 feed = 接收区的一个分包（＝一条 rx 记录），不是文本里的一行：
     // 整包文本作为一次匹配的输入，每个正则只运行一次、取首个匹配；
     // 字节取值：同一个分包按字节区间取一个整数。
+    // 横轴序号只在解析成功后递增：一个采样点一个序号，失败的分包不占号。
     QString line = text;
     while (line.endsWith(QLatin1Char('\n')) || line.endsWith(QLatin1Char('\r')))
         line.chop(1);
-    bool changed = false;
-    // 所有折线共用同一个采样序号（分包序号），晚加入的折线从当前序号开始画
-    const int seq = m_sampleSeq++;
-    auto appendValue = [&](OscSeries& s, double v) {
-        s.values.append(v);   // 只存原始值，倍率在绘制时换算
-        s.indices.append(seq);
-        // 攒到 kMaxPoints + kTrimBatch 再一次性裁掉，均摊每次追加 O(1)
-        if (s.values.size() > kMaxPoints + kTrimBatch) {
-            const int drop = s.values.size() - kMaxPoints;
-            s.values.remove(0, drop);
-            s.indices.remove(0, drop);
-        }
-        changed = true;
-    };
-    for (OscSeries& s : m_series) {
+    // 先解析本包的所有折线，收集成功的结果；
+    // 只有至少解析出一个值时才占用一个采样序号 —— 一个采样点一个序号，
+    // 解析失败（不匹配/校验不过/非数字）不占号，避免横轴被无效分包撑出空洞。
+    QVector<QPair<int, double>> hits;   // 折线下标 + 解析出的值
+    for (int si = 0; si < m_series.size(); ++si) {
+        OscSeries& s = m_series[si];
         if (!s.enabled || s.pattern.isEmpty())
             continue;
         if (s.byteMode) {
@@ -1601,7 +1593,7 @@ void Oscilloscope::feed(const QString& text, const QByteArray& raw) {
             double v = 0;
             if (!byteValueOf(raw, s.byte, v))
                 continue;
-            appendValue(s, v);
+            hits.append(qMakePair(si, v));
             continue;
         }
         if (!s.regex.isValid() || line.isEmpty())
@@ -1619,10 +1611,24 @@ void Oscilloscope::feed(const QString& text, const QByteArray& raw) {
         const double v = nm.captured().toDouble(&ok);
         if (!ok || !std::isfinite(v))
             continue;
-        appendValue(s, v);
+        hits.append(qMakePair(si, v));
     }
-    if (changed)
-        scheduleChartUpdate();
+    if (hits.isEmpty())
+        return;
+    // 同一个分包里的多条折线共用同一个序号（同一次采样，横轴对齐）
+    const int seq = m_sampleSeq++;
+    for (const auto& hit : hits) {
+        OscSeries& s = m_series[hit.first];
+        s.values.append(hit.second);   // 只存原始值，倍率在绘制时换算
+        s.indices.append(seq);
+        // 攒到 kMaxPoints + kTrimBatch 再一次性裁掉，均摊每次追加 O(1)
+        if (s.values.size() > kMaxPoints + kTrimBatch) {
+            const int drop = s.values.size() - kMaxPoints;
+            s.values.remove(0, drop);
+            s.indices.remove(0, drop);
+        }
+    }
+    scheduleChartUpdate();
 }
 
 // 高频数据下 update() 会过于频繁：合并成约 30fps 重绘，避免卡顿

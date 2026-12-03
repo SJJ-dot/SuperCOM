@@ -219,6 +219,6 @@ private:
     // 避免每次追加都做 O(n) 整体搬移（10 万点时尤其重要）
     static constexpr int kMaxPoints = 100000;  // 每条折线保留的点数上限
     static constexpr int kTrimBatch = 10000;   // 批量裁剪粒度
-    int m_sampleSeq = 0;                      // 下一个分包序号（所有折线共用，用于横轴对齐）
+    int m_sampleSeq = 0;                      // 下一个采样序号（仅解析成功才递增，所有折线共用，用于横轴对齐）
     QTimer* m_paintTimer = nullptr;           // 刷新节流：高频数据下最多约 30fps 重绘
 };
