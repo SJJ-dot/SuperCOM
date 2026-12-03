@@ -3642,6 +3642,7 @@ void SerialTool::toggleWindow(int tabIndex) {
     if (m_msPanel->isVisible()) {
         if (m_msTabs->currentIndex() == tabIndex) {
             m_msPanel->hide();
+            saveParams(true);   // 记住面板已关闭，下次启动保持关闭
             return;
         }
         m_msTabs->setCurrentIndex(tabIndex);
@@ -3651,6 +3652,7 @@ void SerialTool::toggleWindow(int tabIndex) {
             tabIndex = 0;
         m_msTabs->setCurrentIndex(tabIndex);
     }
+    saveParams(true);   // 记住面板开/关状态与当前标签
 }
 
 void SerialTool::toggleOscilloscope() {
@@ -3757,7 +3759,8 @@ void SerialTool::saveParams(bool silent) {
     o[QStringLiteral("last_send_hex")] = m_lastSendHex;
     o[QStringLiteral("window_w")] = width();
     o[QStringLiteral("window_h")] = height();
-    o[QStringLiteral("panel_visible")] = !m_msTabs->isHidden();
+    // 用面板自身的隐藏状态：m_msTabs 是子控件，父面板 hide 时它的 isHidden() 仍为 false
+    o[QStringLiteral("panel_visible")] = !m_msPanel->isHidden();
     o[QStringLiteral("panel_tab")] = m_msTabs->currentIndex();
     o[QStringLiteral("theme")] = m_theme;
     o[QStringLiteral("ignore_update_version")] = m_ignoreUpdateVersion;
@@ -3956,13 +3959,14 @@ void SerialTool::loadParamsInner(bool silent) {
         }
         resize(ww, hh);
     }
-    // 命令面板（快捷命令）显示状态恢复
-    if (o.value(QStringLiteral("panel_visible")).toBool(false)) {
+    // 命令面板（快捷命令）显示状态恢复：完全按上次的开/关状态
+    const int tabIdx = o.value(QStringLiteral("panel_tab")).toInt(0);
+    if (tabIdx >= 0 && tabIdx < m_msTabs->count())
+        m_msTabs->setCurrentIndex(tabIdx);
+    if (o.value(QStringLiteral("panel_visible")).toBool(false))
         m_msPanel->show();
-        const int idx = o.value(QStringLiteral("panel_tab")).toInt(0);
-        if (idx >= 0 && idx < m_msTabs->count())
-            m_msTabs->setCurrentIndex(idx);
-    }
+    else
+        m_msPanel->hide();
     refreshStatus();
 }
 
