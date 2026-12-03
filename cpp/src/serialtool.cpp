@@ -3641,19 +3641,16 @@ void SerialTool::histClear() {
 // ================= 面板切换 =================
 
 void SerialTool::toggleWindow(int tabIndex) {
+    // 面板已打开时，一次点击就关闭（不再要求"先切回第一个标签"）
     if (m_msPanel->isVisible()) {
-        if (m_msTabs->currentIndex() == tabIndex) {
-            m_msPanel->hide();
-            saveParams(true);   // 记住面板已关闭，下次启动保持关闭
-            return;
-        }
-        m_msTabs->setCurrentIndex(tabIndex);
-    } else {
-        m_msPanel->show();
-        if (tabIndex < 0 || tabIndex >= m_msTabs->count())
-            tabIndex = 0;
-        m_msTabs->setCurrentIndex(tabIndex);
+        m_msPanel->hide();
+        saveParams(true);   // 记住面板已关闭，下次启动保持关闭
+        return;
     }
+    // 打开：保留上次停留的分组标签；没有有效标签时才用入口指定的标签
+    if (m_msTabs->currentIndex() < 0 && tabIndex >= 0 && tabIndex < m_msTabs->count())
+        m_msTabs->setCurrentIndex(tabIndex);
+    m_msPanel->show();
     saveParams(true);   // 记住面板开/关状态与当前标签
 }
 
