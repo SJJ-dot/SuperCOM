@@ -83,6 +83,8 @@ public:
     const WaveView& view() const { return m_view; }
     void setView(const WaveView& v);
     void resetView();                         // 全部数据 + 跟随最新 + 纵轴自动
+    int viewStart() const { return m_i0; }    // 上次绘制的窗口左端序号
+    int viewEnd() const { return m_i1; }      // 上次绘制的窗口右端序号（-1=无数据）
 
     // 左键功能：框选放大 / 拖拽平移 / 选点十字线读数
     enum class LeftMode { Box, Pan, Pick };
@@ -164,12 +166,16 @@ public:
     QJsonObject viewToJson() const;                   // 视图范围（横轴窗口 + 纵轴范围）
     void viewFromJson(const QJsonObject& o);
 
+signals:
+    void exportDirChanged();                          // 导出目录变化：请宿主保存配置
+
 private slots:
     void addSeries();
     void rebuildRows();
     void showRegexHelp();                      // 正则说明 + 可一键复制的示例
     void openConfig();                         // 打开/收起表达式配置弹窗
     void showHelp();                           // 右上角「?」：示波器操作提示
+    void exportHtml();                         // 导出为单文件 HTML（可平移/缩放/选点）
 
 private:
     void buildConfigDialog();                  // 懒创建配置弹窗（非模态）
@@ -194,6 +200,7 @@ private:
     void applyPattern(int idx, const QString& text);
     void applyScale(int idx, const QString& text);
 
+    QString m_exportDir;                              // 上次导出数据的目录
     QVector<OscSeries> m_series;
     QVector<Row> m_rows;
     QDialog* m_cfgDlg = nullptr;              // 表达式配置弹窗（关闭仅隐藏）

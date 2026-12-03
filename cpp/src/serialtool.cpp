@@ -448,6 +448,8 @@ void SerialTool::buildUi() {
     // 示波器独立浮窗（带系统标题栏），主窗口销毁时一并销毁
     m_oscillo = new Oscilloscope(this);
     m_oscillo->setWindowFlag(Qt::Window, true);
+    // 示波器导出目录变化 → 立即写入配置，下次导出默认定位
+    connect(m_oscillo, &Oscilloscope::exportDirChanged, this, [this] { saveParams(true); });
 
     // 内容容器
     auto* content = new QWidget(this);

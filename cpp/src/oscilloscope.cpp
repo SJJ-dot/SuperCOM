@@ -5,8 +5,13 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
+#include <QDateTime>
 #include <QDialog>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFrame>
@@ -14,6 +19,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLayoutItem>
@@ -1052,6 +1058,10 @@ Oscilloscope::Oscilloscope(QWidget* parent) : QWidget(parent) {
                             WaveChart::LeftMode::Pick);
     m_btnModeBox->setChecked(true);
     bar->addStretch(1);
+    auto* btnExport = new QPushButton(QStringLiteral("导出数据"), content);
+    btnExport->setToolTip(QStringLiteral("导出当前波形数据"));
+    connect(btnExport, &QPushButton::clicked, this, &Oscilloscope::exportHtml);
+    bar->addWidget(btnExport);
     auto* btnClear = new QPushButton(QStringLiteral("清空数据"), content);
     connect(btnClear, &QPushButton::clicked, this, &Oscilloscope::clearData);
     bar->addWidget(btnClear);
@@ -1193,6 +1203,359 @@ void Oscilloscope::showHelp() {
         box.addButton(QStringLiteral("知道了"), QMessageBox::AcceptRole);
     box.setEscapeButton(btnOk);   // Esc 也能关掉
     box.exec();
+}
+
+// 单文件 HTML 波形查看器：内嵌数据，打开即可平移 / 缩放 / 选点
+static const char kOscHtmlTemplate[] = R"HTML(<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SuperCOM 示波器数据</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#1e1e2e;color:#cdd6f4;overflow:hidden;
+  font:13px/1.45 "Microsoft YaHei","Segoe UI",system-ui,sans-serif}
+#wrap{display:flex;flex-direction:column;height:100%}
+#bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;flex:0 0 auto;
+  padding:6px 12px;background:#181825;border-bottom:1px solid #313244}
+#ttl{color:#cba6f7;font-weight:600}
+#meta{color:#a6adc8}
+#legend{display:flex;gap:12px;flex-wrap:wrap}
+.lg{display:flex;align-items:center;gap:5px;color:#cdd6f4}
+.dot{width:10px;height:10px;border-radius:2px}
+#cv{flex:1 1 auto;min-height:0;width:100%;display:block;cursor:crosshair}
+#hint{position:fixed;right:12px;bottom:8px;color:#6c7086;font-size:12px;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar"><span id="ttl">示波器数据</span><span id="meta"></span><div id="legend"></div></div>
+  <canvas id="cv"></canvas>
+</div>
+<div id="hint">滚轮缩放 · Shift+滚轮纵向 · 拖动平移 · 单击选点 · 双击复位</div>
+<script>
+(function(){
+"use strict";
+var D = __OSC_DATA__;
+var S = (D.series || []).filter(function(s){ return s && s.idx && s.idx.length; });
+var cv = document.getElementById('cv');
+var ctx = cv.getContext('2d');
+var DPR = Math.max(1, window.devicePixelRatio || 1);
+
+function lb(a, v){ var lo = 0, hi = a.length; while (lo < hi) { var m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo; }
+function fmt(v){
+  if (!isFinite(v)) return '-';
+  var a = Math.abs(v);
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(2);
+  if (a === 0) return '0';
+  return v.toFixed(3);
+}
+
+var g0 = Infinity, g1 = -Infinity;
+for (var i = 0; i < S.length; ++i) {
+  g0 = Math.min(g0, S[i].idx[0]);
+  g1 = Math.max(g1, S[i].idx[S[i].idx.length - 1]);
+}
+if (!isFinite(g0)) { g0 = 0; g1 = 1; }
+
+var v0, v1;
+if (D.x0 != null && D.x1 != null && D.x1 > D.x0) {
+  v0 = Math.max(g0, D.x0); v1 = Math.min(g1, D.x1);
+  if (v1 <= v0) { v0 = g0; v1 = g1; }
+} else { v0 = g0; v1 = g1; }
+if (v1 <= v0) v1 = v0 + 1;
+var init0 = v0, init1 = v1;
+var yAuto = true, yLo = 0, yHi = 1, pick = null, drag = null;
+
+function plot(){
+  var w = cv.clientWidth, h = cv.clientHeight;
+  return { l: 60, t: 10, r: Math.max(70, w - 14), b: Math.max(40, h - 26),
+           w: Math.max(1, w - 74), h: Math.max(1, h - 36) };
+}
+function xOf(idx, p){ return p.l + (idx - v0) / Math.max(1, v1 - v0) * p.w; }
+function yOf(v, p, lo, hi){ return p.b - (v - lo) / Math.max(1e-12, hi - lo) * p.h; }
+function idxAt(x, p){
+  var f = Math.min(1, Math.max(0, (x - p.l) / p.w));
+  return Math.round(v0 + f * Math.max(1, v1 - v0));
+}
+function yRange(){
+  if (!yAuto) return [yLo, yHi];
+  var mn = Infinity, mx = -Infinity;
+  for (var si = 0; si < S.length; ++si) {
+    var s = S[si], a = lb(s.idx, v0), b = lb(s.idx, v1 + 1);
+    for (var k = a; k < b; ++k) { var v = s.val[k]; if (v < mn) mn = v; if (v > mx) mx = v; }
+  }
+  if (!isFinite(mn)) return [0, 1];
+  if (mn === mx) { mn -= 1; mx += 1; }
+  var pad = (mx - mn) * 0.08;
+  return [mn - pad, mx + pad];
+}
+
+function drawSeries(s, p, lo, hi){
+  var a = lb(s.idx, v0), b = lb(s.idx, v1 + 1);
+  if (b <= a) return;
+  var cols = Math.max(1, Math.floor(p.w));
+  var n = b - a;
+  ctx.strokeStyle = s.color; ctx.lineWidth = 1; ctx.beginPath();
+  if (n > cols * 3) {
+    // 点远多于像素列：每列画一条 min~max 竖线
+    var ppc = Math.max(1, Math.ceil((v1 - v0 + 1) / cols));
+    var cur = -1, mn = 0, mx = 0, first = 0;
+    for (var k = a; k <= b; ++k) {
+      if (k === b) {
+        if (cur >= 0) {
+          var x = xOf(first, p), ya = yOf(mx, p, lo, hi), yb = yOf(mn, p, lo, hi);
+          ctx.moveTo(x, ya); ctx.lineTo(x, yb > ya ? yb : ya + 1);
+        }
+        break;
+      }
+      var bucket = Math.floor((s.idx[k] - v0) / ppc), v = s.val[k];
+      if (bucket !== cur) {
+        if (cur >= 0) {
+          var x2 = xOf(first, p), ya2 = yOf(mx, p, lo, hi), yb2 = yOf(mn, p, lo, hi);
+          ctx.moveTo(x2, ya2); ctx.lineTo(x2, yb2 > ya2 ? yb2 : ya2 + 1);
+        }
+        cur = bucket; mn = mx = v; first = s.idx[k];
+      } else { if (v < mn) mn = v; if (v > mx) mx = v; }
+    }
+  } else {
+    for (var j = a; j < b; ++j) {
+      var xx = xOf(s.idx[j], p), yy = yOf(s.val[j], p, lo, hi);
+      if (j === a) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
+    }
+  }
+  ctx.stroke();
+}
+
+function drawPick(p, lo, hi){
+  if (pick < v0 || pick > v1) return;
+  var x = xOf(pick, p);
+  ctx.strokeStyle = '#cba6f7'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x, p.t); ctx.lineTo(x, p.b); ctx.stroke();
+  ctx.font = '12px "Microsoft YaHei",system-ui,sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  var tx = Math.min(x + 8, p.r - 120), ty = p.t + 8, lines = 0;
+  for (var si = 0; si < S.length; ++si) {
+    var s = S[si], k = lb(s.idx, pick);
+    if (k >= s.idx.length || s.idx[k] !== pick) continue;
+    if (lines === 0) {
+      ctx.fillStyle = '#cdd6f4';
+      ctx.fillText('序号 ' + pick, tx, ty); ty += 16; lines = 1;
+    }
+    var y = yOf(s.val[k], p, lo, hi);
+    ctx.fillStyle = s.color;
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillText(s.name + ' = ' + fmt(s.val[k]), tx, ty); ty += 16;
+  }
+  if (lines === 0) {
+    ctx.fillStyle = '#cdd6f4';
+    ctx.fillText('序号 ' + pick + '（无采样）', tx, ty);
+  }
+}
+
+function draw(){
+  var w = cv.clientWidth, h = cv.clientHeight;
+  var p = plot(), yr = yRange(), lo = yr[0], hi = yr[1];
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#1e1e2e'; ctx.fillRect(0, 0, w, h);
+  // 网格
+  ctx.strokeStyle = '#313244'; ctx.lineWidth = 1; ctx.beginPath();
+  for (var i = 0; i <= 4; ++i) {
+    var gy = Math.round(p.t + p.h * i / 4) + 0.5;
+    ctx.moveTo(p.l, gy); ctx.lineTo(p.r, gy);
+    var gx = Math.round(p.l + p.w * i / 4) + 0.5;
+    ctx.moveTo(gx, p.t); ctx.lineTo(gx, p.b);
+  }
+  ctx.stroke();
+  // 刻度
+  ctx.fillStyle = '#a6adc8'; ctx.font = '12px "Microsoft YaHei",system-ui,sans-serif';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (var j = 0; j <= 4; ++j) {
+    ctx.fillText(fmt(hi - (hi - lo) * j / 4), p.l - 6, p.t + p.h * j / 4);
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (var k = 0; k <= 4; ++k) {
+    ctx.fillText(String(Math.round(v0 + (v1 - v0) * k / 4)), p.l + p.w * k / 4, p.b + 6);
+  }
+  // 波形
+  ctx.save(); ctx.beginPath(); ctx.rect(p.l, p.t, p.w, p.b - p.t); ctx.clip();
+  for (var si = 0; si < S.length; ++si) drawSeries(S[si], p, lo, hi);
+  ctx.restore();
+  if (pick != null) drawPick(p, lo, hi);
+  document.getElementById('meta').textContent =
+    '序号 ' + Math.round(v0) + ' ~ ' + Math.round(v1);
+}
+
+function resize(){
+  var w = Math.max(1, cv.clientWidth), h = Math.max(1, cv.clientHeight);
+  cv.width = Math.round(w * DPR); cv.height = Math.round(h * DPR);
+  draw();
+}
+
+cv.addEventListener('wheel', function(e){
+  e.preventDefault();
+  var p = plot(), r = cv.getBoundingClientRect();
+  var span = Math.max(1, v1 - v0);
+  var f = e.deltaY < 0 ? 0.8 : 1.25;
+  if (e.shiftKey || e.ctrlKey) {
+    if (yAuto) { var yr = yRange(); yLo = yr[0]; yHi = yr[1]; yAuto = false; }
+    var t = (p.b - (e.clientY - r.top)) / Math.max(1, p.h);
+    t = Math.min(1, Math.max(0, t));
+    var at = yLo + (yHi - yLo) * t;
+    yLo = at - (at - yLo) * f; yHi = at + (yHi - at) * f;
+  } else {
+    var a = idxAt(e.clientX - r.left, p);
+    var frac = (a - v0) / span;
+    var ns = Math.max(2, Math.round(span * f));
+    var n0 = Math.round(a - frac * ns), n1 = n0 + ns;
+    if (n0 < g0) { n0 = g0; n1 = n0 + ns; }
+    if (n1 > g1) { n1 = g1; n0 = n1 - ns; }
+    if (n0 < g0) n0 = g0;
+    if (n1 <= n0) n1 = n0 + 1;
+    v0 = n0; v1 = n1;
+  }
+  draw();
+}, { passive: false });
+
+cv.addEventListener('mousedown', function(e){
+  if (e.button !== 0) return;
+  drag = { x: e.clientX, v0: v0, v1: v1, moved: false };
+});
+window.addEventListener('mousemove', function(e){
+  if (!drag) return;
+  var dx = e.clientX - drag.x;
+  if (Math.abs(dx) > 2) drag.moved = true;
+  if (!drag.moved) return;
+  var p = plot(), span = drag.v1 - drag.v0;
+  var shift = Math.round(-dx / p.w * span);
+  var n0 = drag.v0 + shift, n1 = drag.v1 + shift;
+  if (n0 < g0) { n0 = g0; n1 = g0 + span; }
+  if (n1 > g1) { n1 = g1; n0 = g1 - span; }
+  if (n0 < g0) { n0 = g0; n1 = Math.min(g1, n0 + span); }
+  v0 = n0; v1 = Math.max(n0 + 1, n1);
+  draw();
+});
+window.addEventListener('mouseup', function(e){
+  if (!drag) return;
+  var d = drag; drag = null;
+  if (!d.moved && e.target === cv) {
+    var p = plot(), r = cv.getBoundingClientRect();
+    var a = idxAt(e.clientX - r.left, p);
+    pick = (pick === a) ? null : a;
+    draw();
+  }
+});
+cv.addEventListener('dblclick', function(){
+  v0 = init0; v1 = init1; yAuto = true; pick = null; draw();
+});
+
+// 顶部信息 + 图例
+var ttl = D.title || '示波器数据';
+document.getElementById('ttl').textContent = ttl;
+document.title = ttl;
+var total = 0;
+for (var q = 0; q < S.length; ++q) total += S[q].idx.length;
+document.getElementById('meta').textContent = '导出 ' + (D.exported || '') + ' · ' +
+  S.length + ' 条线 · ' + total + ' 点';
+var lg = document.getElementById('legend');
+for (var w2 = 0; w2 < S.length; ++w2) {
+  var item = document.createElement('div'); item.className = 'lg';
+  var dot = document.createElement('span'); dot.className = 'dot';
+  dot.style.background = S[w2].color;
+  var nm = document.createElement('span'); nm.textContent = S[w2].name;
+  item.appendChild(dot); item.appendChild(nm); lg.appendChild(item);
+}
+
+if (window.ResizeObserver) new ResizeObserver(resize).observe(cv);
+window.addEventListener('resize', resize);
+resize();
+})();
+</script>
+</body>
+</html>
+)HTML";
+
+void Oscilloscope::exportHtml() {
+    QJsonArray arr;
+    int totalPts = 0;
+    int ci = 0;
+    for (const OscSeries& s : m_series) {
+        const QColor color = seriesColors().at(ci % seriesColors().size());
+        ++ci;
+        if (!s.enabled || s.values.isEmpty() || s.indices.isEmpty())
+            continue;
+        QJsonArray idxArr;
+        QJsonArray valArr;
+        const int n = qMin(s.values.size(), s.indices.size());
+        for (int k = 0; k < n; ++k) {
+            const double v = s.values.at(k) * s.scale;   // 存乘过倍率后的显示值
+            if (!std::isfinite(v))
+                continue;
+            idxArr.append(s.indices.at(k));
+            valArr.append(std::round(v * 1e6) / 1e6);
+        }
+        if (valArr.isEmpty())
+            continue;
+        QJsonObject so;
+        so[QStringLiteral("name")] = s.pattern.isEmpty() ? QStringLiteral("折线%1").arg(ci)
+                                                         : s.pattern;
+        so[QStringLiteral("color")] = color.name();
+        so[QStringLiteral("idx")] = idxArr;
+        so[QStringLiteral("val")] = valArr;
+        arr.append(so);
+        totalPts += valArr.size();
+    }
+    if (arr.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("导出数据"),
+                                 QStringLiteral("当前没有可导出的波形数据"));
+        return;
+    }
+
+    QJsonObject root;
+    root[QStringLiteral("title")] = QStringLiteral("SuperCOM 示波器数据");
+    root[QStringLiteral("exported")] =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    root[QStringLiteral("x0")] = m_chart->viewStart();
+    root[QStringLiteral("x1")] = m_chart->viewEnd();
+    root[QStringLiteral("series")] = arr;
+
+    const QString defName = QStringLiteral("oscilloscope_%1.html")
+                                .arg(QDateTime::currentDateTime()
+                                         .toString(QStringLiteral("yyyyMMdd_HHmmss")));
+    // 默认定位到上次导出的目录（记忆在配置里）
+    const QString startPath = (!m_exportDir.isEmpty() && QDir(m_exportDir).exists())
+        ? QDir(m_exportDir).filePath(defName)
+        : defName;
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出数据"), startPath,
+        QStringLiteral("HTML 文件 (*.html);;所有文件 (*.*)"));
+    if (path.isEmpty())
+        return;
+    const QString dirNow = QFileInfo(path).absolutePath();
+    if (dirNow != m_exportDir) {
+        m_exportDir = dirNow;
+        emit exportDirChanged();   // 让宿主把目录写进配置
+    }
+
+    QString html = QString::fromUtf8(kOscHtmlTemplate);
+    QString data = QString::fromUtf8(
+        QJsonDocument(root).toJson(QJsonDocument::Compact));
+    data.replace(QStringLiteral("</"), QStringLiteral("<\\/"));   // 防止提前闭合 script
+    html.replace(QStringLiteral("__OSC_DATA__"), data);
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::critical(this, QStringLiteral("导出失败"), f.errorString());
+        return;
+    }
+    f.write(html.toUtf8());
+    f.close();
+    QMessageBox::information(
+        this, QStringLiteral("导出数据"),
+        QStringLiteral("已导出 %1 条折线、%2 个采样点：\n%3")
+            .arg(arr.size()).arg(totalPts).arg(path));
 }
 
 // 表达式配置弹窗：非模态，关闭只是收起，不销毁，改动实时作用于 m_series
@@ -1708,6 +2071,7 @@ QJsonObject Oscilloscope::viewToJson() const {
     o[QStringLiteral("y_min")] = v.yMin;
     o[QStringLiteral("y_max")] = v.yMax;
     o[QStringLiteral("left_mode")] = int(m_chart->leftMode());
+    o[QStringLiteral("export_dir")] = m_exportDir;   // 上次导出数据的目录
     return o;
 }
 
@@ -1725,5 +2089,6 @@ void Oscilloscope::viewFromJson(const QJsonObject& o) {
     m_chart->setLeftMode(lm == 1 ? WaveChart::LeftMode::Pan
                                  : lm == 2 ? WaveChart::LeftMode::Pick
                                            : WaveChart::LeftMode::Box);
+    m_exportDir = o.value(QStringLiteral("export_dir")).toString();
     syncModeButtons();
 }
