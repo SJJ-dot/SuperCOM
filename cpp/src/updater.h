@@ -17,6 +17,7 @@ public:
     explicit UpdateChecker(QObject* parent = nullptr);
 
     void check(bool manual);   // manual=true 时失败会提示（由 UI 层决定）
+    QString lastError() const { return m_lastError; }   // 最近一次检查失败原因（含 HTTP 状态）
 
 signals:
     // info 为空 → 检查失败（网络不可用等）
@@ -29,6 +30,7 @@ private:
     QNetworkAccessManager m_nam;
     QNetworkReply* m_reply = nullptr;
     bool m_manual = false;
+    QString m_lastError;
 };
 
 class ExeDownloader : public QThread {

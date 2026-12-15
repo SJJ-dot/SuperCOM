@@ -1195,6 +1195,7 @@ void SerialTool::checkUpdateManual() {
 }
 
 void SerialTool::onUpdateCheckResult(const QVariantMap& info, bool manual) {
+    const QString errDetail = m_updateChecker ? m_updateChecker->lastError() : QString();
     if (m_updateChecker) {
         m_updateChecker->deleteLater();
         m_updateChecker = nullptr;
@@ -1203,8 +1204,10 @@ void SerialTool::onUpdateCheckResult(const QVariantMap& info, bool manual) {
         // 网络失败：仅手动检查时提示（自动检查静默）
         if (manual) {
             m_lblStatus->setText(QStringLiteral("检查更新失败（网络不可用）"));
-            QMessageBox::information(this, QStringLiteral("检查更新"),
-                                     QStringLiteral("无法连接到 GitHub，请检查网络后重试。"));
+            QString msg = QStringLiteral("无法连接到 GitHub，请检查网络后重试。");
+            if (!errDetail.isEmpty())
+                msg += QStringLiteral("\n\n错误信息：%1").arg(errDetail);
+            QMessageBox::information(this, QStringLiteral("检查更新"), msg);
         }
         refreshStatus();
         return;

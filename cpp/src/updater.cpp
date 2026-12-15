@@ -24,6 +24,7 @@ void UpdateChecker::check(bool manual) {
     if (m_reply)
         return;   // 上一次检查还在进行
     m_manual = manual;
+    m_lastError.clear();
     QNetworkRequest req{QUrl(sjj::UPDATE_CHECK_URL)};
     req.setRawHeader("User-Agent", QStringLiteral("SuperCOM/%1").arg(APP_VERSION).toUtf8());
     req.setRawHeader("Accept", "application/vnd.github+json");
@@ -38,7 +39,13 @@ void UpdateChecker::onFinished() {
     m_reply = nullptr;
     bool manual = m_manual;
     QVariantMap info;
-    if (reply->error() == QNetworkReply::NoError) {
+    if (reply->error() != QNetworkReply::NoError) {
+        const int httpStatus =
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        m_lastError = reply->errorString();
+        if (httpStatus > 0)
+            m_lastError += QStringLiteral(" (HTTP %1)").arg(httpStatus);
+    } else {
         const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
         const QJsonObject o = doc.object();
         QString tag = o.value(QStringLiteral("tag_name")).toString();
@@ -66,6 +73,8 @@ void UpdateChecker::onFinished() {
             }
             info[QStringLiteral("exe_url")] = exeUrl;
         }
+        if (tag.isEmpty())
+            m_lastError = QStringLiteral("响应中缺少版本信息（tag_name）");
     }
     reply->deleteLater();
     emit resultReady(info, manual);
