@@ -273,6 +273,15 @@ private:
     qint64 m_tabPopupClosedAt = 0;                 // 浮层最近一次关闭时刻（ms），用于吞掉紧随其后的重复点击
     QListWidget* m_histList = nullptr;
     QWidget* m_msPanel = nullptr;        // 右侧面板容器（顶部工具栏 + 选项卡）
+    QWidget* m_msResizeHandle = nullptr;  // 右侧面板左边缘宽度拖拽条
+    int m_msPanelW = 420;                // 右侧面板宽度（可拖拽调整）
+    bool m_msPanelDragging = false;
+    int m_msPanelDragStartX = 0;
+    int m_msPanelDragStartW = 0;
+    int m_msSendColW = 96;               // 命令表「发送」列宽度（可拖拽调整）
+    QPointer<QWidget> m_msColDragHandle; // 正在拖拽的「发送」列宽把手
+    int m_msColDragStartX = 0;
+    int m_msColDragStartW = 0;
 
     ThemeCheckBox* m_chkShowHex = nullptr;
     ThemeCheckBox* m_chkShowTs = nullptr;

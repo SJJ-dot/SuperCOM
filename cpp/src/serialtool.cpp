@@ -34,6 +34,7 @@
 #include <QTextCharFormat>
 #include <QTextDocument>
 #include <QFont>
+#include <QFontMetrics>
 #include <QColor>
 #include <QIcon>
 #include <QPainter>
@@ -81,6 +82,27 @@ struct ScrollGuard {
     explicit ScrollGuard(bool& f) : flag(f) { flag = true; }
     ~ScrollGuard() { flag = false; }
 };
+
+// 窄列按钮文字：不加省略号，从左侧尽量多显示能放下的字符（右侧超出部分被裁剪）
+QString fitTextPrefix(const QFontMetrics& fm, const QString& text, int maxW) {
+    if (maxW <= 0 || text.isEmpty())
+        return QString();
+    if (fm.horizontalAdvance(text) <= maxW)
+        return text;
+    int lo = 0;
+    int hi = int(text.size());
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (fm.horizontalAdvance(text.left(mid)) <= maxW)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    // 避免截断代理对（emoji 等）
+    if (lo > 0 && lo < int(text.size()) && text.at(lo - 1).isHighSurrogate())
+        --lo;
+    return text.left(lo);
+}
 } // namespace
 
 // ================= 构造 =================
@@ -275,6 +297,84 @@ bool SerialTool::eventFilter(QObject* obj, QEvent* event) {
         w && m_tabDropdownBtn
         && (w == m_tabDropdownBtn || m_tabDropdownBtn->isAncestorOf(w)))
         return false;
+
+    // 右侧快捷命令面板：左边缘拖拽条调整宽度（向左拖变宽）
+    if (m_msPanelDragging || (m_msResizeHandle && obj == m_msResizeHandle)) {
+        if (t == QEvent::MouseButtonPress && obj == m_msResizeHandle) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_msPanelDragging = true;
+                m_msPanelDragStartX = me->globalPosition().toPoint().x();
+                m_msPanelDragStartW = m_msPanelW;
+                return true;
+            }
+        } else if (t == QEvent::MouseMove && m_msPanelDragging) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (!(me->buttons() & Qt::LeftButton)) {
+                m_msPanelDragging = false;
+            } else {
+                const int gx = me->globalPosition().toPoint().x();
+                const int newW = qBound(240, m_msPanelDragStartW - (gx - m_msPanelDragStartX), 900);
+                if (newW != m_msPanelW) {
+                    m_msPanelW = newW;
+                    if (m_msPanel)
+                        m_msPanel->setFixedWidth(m_msPanelW);
+                }
+                return true;
+            }
+        } else if (t == QEvent::MouseButtonRelease && m_msPanelDragging) {
+            m_msPanelDragging = false;
+            saveParams(true);   // 记住拖拽后的面板宽度
+            return true;
+        }
+    }
+    // 命令表「发送」列宽拖拽：把手位于内容列与发送列之间（向左拖让发送列变宽）
+    if (t == QEvent::MouseButtonPress && obj->isWidgetType()) {
+        auto* w = static_cast<QWidget*>(obj);
+        if (w->property("msColHandle").toBool()) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_msColDragHandle = w;
+                m_msColDragStartX = me->globalPosition().toPoint().x();
+                m_msColDragStartW = m_msSendColW;
+                return true;
+            }
+        }
+    }
+    if (m_msColDragHandle) {
+        if (t == QEvent::MouseMove) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (!(me->buttons() & Qt::LeftButton)) {
+                m_msColDragHandle = nullptr;
+            } else {
+                const int gx = me->globalPosition().toPoint().x();
+                const int newW = qBound(48, m_msColDragStartW - (gx - m_msColDragStartX), 320);
+                if (newW != m_msSendColW) {
+                    m_msSendColW = newW;
+                    if (QWidget* host = m_msColDragHandle->parentWidget()) {
+                        const auto widgets = host->findChildren<QWidget*>();
+                        for (QWidget* cw : widgets) {
+                            if (!cw->property("msSendCol").toBool())
+                                continue;
+                            cw->setFixedWidth(m_msSendColW);
+                            // 命令标题从左侧显示，右侧超出部分直接截断（无省略号），随列宽实时刷新
+                            if (auto* pb = qobject_cast<QPushButton*>(cw)) {
+                                const QString full = pb->property("msFullLabel").toString();
+                                if (!full.isEmpty())
+                                    pb->setText(fitTextPrefix(
+                                        pb->fontMetrics(), full, m_msSendColW - 8));
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        } else if (t == QEvent::MouseButtonRelease) {
+            m_msColDragHandle = nullptr;
+            saveParams(true);   // 记住拖拽后的发送列宽度
+            return true;
+        }
+    }
 
     if (t == QEvent::MouseMove || t == QEvent::MouseButtonPress
         || t == QEvent::MouseButtonRelease) {
@@ -654,12 +754,26 @@ void SerialTool::buildUi() {
     scEscRecv->setContext(Qt::WidgetShortcut);
     connect(scEscRecv, &QShortcut::activated, this, &SerialTool::hideSearchBar);
 
-    // 右侧：历史/快捷命令面板（默认隐藏，固定宽 420）
+    // 右侧：历史/快捷命令面板（默认隐藏，宽度可拖拽调整；左边缘 6px 为拖拽条）
     m_msPanel = new QWidget(upper);
-    m_msPanel->setFixedWidth(420);
-    auto* msPanelLay = new QVBoxLayout(m_msPanel);
+    m_msPanel->setFixedWidth(m_msPanelW);
+    auto* msOuter = new QHBoxLayout(m_msPanel);
+    msOuter->setContentsMargins(0, 0, 0, 0);
+    msOuter->setSpacing(0);
+    m_msResizeHandle = new QWidget(m_msPanel);
+    m_msResizeHandle->setFixedWidth(6);
+    m_msResizeHandle->setCursor(Qt::SizeHorCursor);
+    m_msResizeHandle->setToolTip(QStringLiteral("拖动调整快捷命令区域宽度"));
+    m_msResizeHandle->setStyleSheet(
+        QStringLiteral("QWidget{background:transparent;}"
+                       "QWidget:hover{background:rgba(203,166,247,0.35);border-radius:2px;}"));
+    m_msResizeHandle->installEventFilter(this);
+    msOuter->addWidget(m_msResizeHandle);
+    auto* msBody = new QWidget(m_msPanel);
+    auto* msPanelLay = new QVBoxLayout(msBody);
     msPanelLay->setContentsMargins(0, 0, 0, 0);
     msPanelLay->setSpacing(4);
+    msOuter->addWidget(msBody, 1);
 
     // 顶部工具栏：循环发送控件 + 新建分组（作用于当前选中的分组选项卡）
     auto* msTop = new QWidget(m_msPanel);
@@ -2714,11 +2828,14 @@ void SerialTool::refreshMsRows() {
         lay->addLayout(header);
 
         // ---- 组内命令 ----
-        // 列宽：HEX 勾选框(仅表头显示文字) / 内容(自适应) / 校验设置 / 发送 / 删除(仅管理模式)
+        // 列宽：HEX 勾选框 / 内容(自适应) / 拖拽条 / 发送(命令标题, 可拖拽调整) / 校验 / 删除(管理)
         const int kChkW = 26;
         const int kCsW = 74;
-        const int kSendW = 96;
         const int kDelW = 26;
+        const int kColHandleW = 6;
+        const QString colHandleCss = QStringLiteral(
+            "QWidget{background:transparent;}"
+            "QWidget:hover{background:rgba(203,166,247,0.35);border-radius:2px;}");
         const QString subColor = m_themeC.value(QStringLiteral("text_secondary"));
         auto makeHeadLabel = [page, &subColor](const QString& text, int w) {
             auto* l = new QLabel(text, page);
@@ -2731,6 +2848,16 @@ void SerialTool::refreshMsRows() {
                 l->setAlignment(Qt::AlignCenter);
             }
             return l;
+        };
+        auto makeColHandle = [this, page, &colHandleCss] {
+            auto* h = new QWidget(page);
+            h->setFixedWidth(kColHandleW);
+            h->setCursor(Qt::SizeHorCursor);
+            h->setToolTip(QStringLiteral("拖动调整「发送」列宽度"));
+            h->setStyleSheet(colHandleCss);
+            h->setProperty("msColHandle", true);
+            h->installEventFilter(this);
+            return h;
         };
         auto* scroll = new QScrollArea(page);
         scroll->setWidgetResizable(true);
@@ -2745,7 +2872,10 @@ void SerialTool::refreshMsRows() {
         head->setSpacing(2);
         head->addWidget(makeHeadLabel(QStringLiteral("HEX"), kChkW));   // 勾选框列标题
         head->addWidget(makeHeadLabel(QStringLiteral("命令内容"), 0), 1);
-        head->addWidget(makeHeadLabel(QStringLiteral("发送"), kSendW));
+        head->addWidget(makeColHandle());
+        auto* sendHead = makeHeadLabel(QStringLiteral("发送"), m_msSendColW);
+        sendHead->setProperty("msSendCol", true);
+        head->addWidget(sendHead);
         head->addWidget(makeHeadLabel(QStringLiteral("校验"), kCsW));
         if (m_msManageMode)
             head->addWidget(makeHeadLabel(QStringLiteral("删除"), kDelW));
@@ -2782,6 +2912,7 @@ void SerialTool::refreshMsRows() {
                     msSetContent(g, ei, t);
             });
             row->addWidget(ent, 1);
+            row->addWidget(makeColHandle());
 
             // 每条命令独立的校验设置：默认 None
             const QString csName = me.cs.isEmpty() ? QStringLiteral("None") : me.cs;
@@ -2815,8 +2946,14 @@ void SerialTool::refreshMsRows() {
                 if (g >= 0)
                     editMsEntryChecksum(g, ei);
             });
-            auto* btn = new QPushButton(me.label, page);
-            btn->setFixedWidth(kSendW);
+            auto* btn = new QPushButton(page);
+            btn->setFixedWidth(m_msSendColW);
+            btn->setProperty("msSendCol", true);
+            btn->setProperty("msFullLabel", me.label);
+            // 左对齐：从左侧尽量多显示字符，右侧超出部分被裁剪（不加省略号）
+            btn->setStyleSheet(
+                QStringLiteral("QPushButton{text-align:left;padding-left:4px;padding-right:2px;}"));
+            btn->setText(fitTextPrefix(btn->fontMetrics(), me.label, m_msSendColW - 8));
             btn->setToolTip(QStringLiteral("左键发送；右键可修改按钮文字"));
             connect(btn, &QPushButton::clicked, this, [this, groupIndex, ei] {
                 const int g = groupIndex();
@@ -3764,6 +3901,8 @@ void SerialTool::saveParams(bool silent) {
     // 用面板自身的隐藏状态：m_msTabs 是子控件，父面板 hide 时它的 isHidden() 仍为 false
     o[QStringLiteral("panel_visible")] = !m_msPanel->isHidden();
     o[QStringLiteral("panel_tab")] = m_msTabs->currentIndex();
+    o[QStringLiteral("ms_panel_w")] = m_msPanelW;       // 快捷命令面板宽度（可拖拽）
+    o[QStringLiteral("ms_send_col_w")] = m_msSendColW;  // 命令表「发送」列宽度（可拖拽）
     o[QStringLiteral("theme")] = m_theme;
     o[QStringLiteral("ignore_update_version")] = m_ignoreUpdateVersion;
 
@@ -3957,6 +4096,11 @@ void SerialTool::loadParamsInner(bool silent) {
     }
     if (m_activeMsGroup >= m_msGroups.size())
         m_activeMsGroup = m_msGroups.isEmpty() ? 0 : m_msGroups.size() - 1;
+    // 拖拽调整的面板宽度 / 「发送」列宽度（钳制到合法范围）
+    m_msPanelW = qBound(240, o.value(QStringLiteral("ms_panel_w")).toInt(m_msPanelW), 900);
+    m_msSendColW = qBound(48, o.value(QStringLiteral("ms_send_col_w")).toInt(m_msSendColW), 320);
+    if (m_msPanel)
+        m_msPanel->setFixedWidth(m_msPanelW);
     refreshMsRows();
     m_sendHistory.clear();
     const QJsonArray histArr = o.value(QStringLiteral("send_history")).toArray();
