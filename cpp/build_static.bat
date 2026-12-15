@@ -101,6 +101,14 @@ echo   [OK] sources ready
 set "JOBS=%NUMBER_OF_PROCESSORS%"
 if "%JOBS%"=="" set "JOBS=8"
 
+REM ---------- 并行静态库归档冲突根治 ----------
+REM w64devkit v1.23.0 使用的 MinGW-w64 运行时 mkstemp 用 rand() 生成临时文件名，
+REM 多个 ar/ranlib 同时对同一目录(lib\)写库时会撞名，报
+REM   ranlib.exe: could not create temporary file whilst writing archive: Permission denied
+REM （MinGW-w64 12+/w64devkit v2+ 改用 rand_s 后已修复）。
+REM 这里给 CMake/Ninja 加 link job pool=1：只串行化静态库 ar/ranlib 归档，
+REM 编译任务仍然全并行；配合 ninja 失败自动重试兜底（见文件末尾 :build_ninja）。
+
 REM ---------- [3/6] qtbase ----------
 REM 体积优化：-optimize-size(Release 用 -Os) + -ffunction-sections/-fdata-sections
 REM (让静态库每个函数/数据独立成段，应用链接 --gc-sections 时才能剔除未用代码)
@@ -115,13 +123,13 @@ if not exist "%QT_CORE%" (
     echo [3/6] Building static qtbase, first run ~12 min, please wait...
     if not exist "%QT_SRC%\qtbase-static-build" mkdir "%QT_SRC%\qtbase-static-build"
     pushd "%QT_SRC%\qtbase-static-build"
-    call "%QT_SRC%\qtbase\configure.bat" -static -release -opensource -confirm-license -prefix "%QT_STATIC_PREFIX%" -nomake examples -nomake tests -no-opengl -no-dbus -no-feature-vulkan -no-feature-udpsocket -no-feature-jpeg -optimize-size -- "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections"
+    call "%QT_SRC%\qtbase\configure.bat" -static -release -opensource -confirm-license -prefix "%QT_STATIC_PREFIX%" -nomake examples -nomake tests -no-opengl -no-dbus -no-feature-vulkan -no-feature-udpsocket -no-feature-jpeg -optimize-size -- "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
     if errorlevel 1 (
         popd
         echo   [ERROR] qtbase configure failed, see log above
         exit /b 1
     )
-    "%NINJA%" -j%JOBS%
+    call :build_ninja
     if errorlevel 1 (
         popd
         echo   [ERROR] qtbase build failed
@@ -143,13 +151,13 @@ if not exist "%QT_CORE5%" (
     echo [4/6] Building static qt5compat...
     if not exist "%QT_SRC%\qt5compat-static-build" mkdir "%QT_SRC%\qt5compat-static-build"
     pushd "%QT_SRC%\qt5compat-static-build"
-    cmake -S "%QT_SRC%\qt5compat" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections"
+    cmake -S "%QT_SRC%\qt5compat" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
     if errorlevel 1 (
         popd
         echo   [ERROR] qt5compat configure failed
         exit /b 1
     )
-    "%NINJA%" -j%JOBS%
+    call :build_ninja
     if errorlevel 1 (
         popd
         echo   [ERROR] qt5compat build failed
@@ -171,13 +179,13 @@ if not exist "%QT_SERIAL%" (
     echo [5/6] Building static qtserialport...
     if not exist "%QT_SRC%\qtserialport-static-build" mkdir "%QT_SRC%\qtserialport-static-build"
     pushd "%QT_SRC%\qtserialport-static-build"
-    cmake -S "%QT_SRC%\qtserialport" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections"
+    cmake -S "%QT_SRC%\qtserialport" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
     if errorlevel 1 (
         popd
         echo   [ERROR] qtserialport configure failed
         exit /b 1
     )
-    "%NINJA%" -j%JOBS%
+    call :build_ninja
     if errorlevel 1 (
         popd
         echo   [ERROR] qtserialport build failed
@@ -243,5 +251,26 @@ echo  Single-file exe: %APP_DIR%dist_static\SuperCOM.exe
 for %%A in ("%APP_DIR%dist_static\SuperCOM.exe") do echo  Size: %%~zA bytes
 echo  (zero-dependency, runs on any 64-bit Win10/11)
 echo ============================================================
+goto :build_static_done
+
+REM ---------- ninja 执行（失败自动重试，避免 MinGW ar/ranlib 偶发冲突） ----------
+:build_ninja
+setlocal
+set "NINJA_TRY=1"
+:ninja_retry
+"%NINJA%" -j%JOBS%
+if not errorlevel 1 (
+    endlocal
+    exit /b 0
+)
+if %NINJA_TRY% GEQ 3 (
+    endlocal
+    exit /b 1
+)
+echo   [WARN] Ninja 失败（可能是 MinGW ar/ranlib 并行临时文件冲突），重试第 %NINJA_TRY% 次...
+set /a NINJA_TRY+=1
+goto ninja_retry
+
+:build_static_done
 endlocal
 exit /b 0
