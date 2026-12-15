@@ -580,6 +580,14 @@ void SerialTool::buildUi() {
     QFont mono(QStringLiteral("Consolas"), 10);
     m_txtRecv->setFont(mono);
     m_txtRecv->setLineWrapMode(QTextEdit::WidgetWidth);
+    // 显式固定 LTR：HEX 未勾选时原始字节可能解码成控制字符/替换字符（无强方向字符），
+    // 自动方向判定会退化成 RTL 导致整行右对齐、标记符翻转
+    m_txtRecv->setLayoutDirection(Qt::LeftToRight);
+    {
+        QTextOption recvOpt = m_txtRecv->document()->defaultTextOption();
+        recvOpt.setTextDirection(Qt::LeftToRight);
+        m_txtRecv->document()->setDefaultTextOption(recvOpt);
+    }
     // 接收区右键菜单：清除窗口 / HEX显示 / 时间戳 / 暂停刷新 / 编码修改 / 查找
     m_txtRecv->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_txtRecv, &QWidget::customContextMenuRequested,
