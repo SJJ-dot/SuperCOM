@@ -12,7 +12,9 @@
 #include <QMutex>
 #include <QAtomicInteger>
 #include <QRegularExpression>
+#include <QTextDocumentFragment>
 #include <QUrl>
+#include <QXmlStreamReader>
 
 #include "utils.h"
 
@@ -77,7 +79,87 @@ void UpdateChecker::onFinished() {
             m_lastError = QStringLiteral("响应中缺少版本信息（tag_name）");
     }
     reply->deleteLater();
+    if (info.isEmpty()) {
+        // API 失败（常见：TUN/共享代理出口触发 GitHub 匿名 API 限流 403）
+        // 自动回退到 Releases Atom 源（无 API 配额限制）
+        requestAtomFallback();
+        return;
+    }
     emit resultReady(info, manual);
+}
+
+void UpdateChecker::requestAtomFallback() {
+    QNetworkRequest req{QUrl(sjj::UPDATE_ATOM_URL)};
+    req.setRawHeader("User-Agent", QStringLiteral("SuperCOM/%1").arg(APP_VERSION).toUtf8());
+    req.setRawHeader("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.8");
+    m_reply = m_nam.get(req);
+    connect(m_reply, &QNetworkReply::finished, this, &UpdateChecker::onAtomFinished);
+}
+
+void UpdateChecker::onAtomFinished() {
+    QNetworkReply* reply = qobject_cast<QNetworkReply*>(sender());
+    if (!reply)
+        return;
+    m_reply = nullptr;
+    QVariantMap info;
+    if (reply->error() == QNetworkReply::NoError) {
+        QXmlStreamReader xml(reply->readAll());
+        QString tag, link, content;
+        bool inEntry = false;
+        bool gotEntry = false;
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (xml.isStartElement()) {
+                const QString name = xml.name().toString();
+                if (name == QStringLiteral("entry")) {
+                    if (gotEntry)
+                        break;   // 只取最新一条
+                    inEntry = true;
+                } else if (inEntry && name == QStringLiteral("title")) {
+                    tag = xml.readElementText().trimmed();
+                } else if (inEntry && name == QStringLiteral("link")) {
+                    const QString rel = xml.attributes().value(QStringLiteral("rel")).toString();
+                    if (rel.isEmpty() || rel == QStringLiteral("alternate")) {
+                        const QString href = xml.attributes().value(QStringLiteral("href")).toString();
+                        if (!href.isEmpty())
+                            link = href;
+                    }
+                } else if (inEntry && name == QStringLiteral("content")) {
+                    content = xml.readElementText();
+                }
+            } else if (xml.isEndElement() && xml.name() == QStringLiteral("entry")) {
+                gotEntry = true;
+                inEntry = false;
+            }
+        }
+        if (!tag.isEmpty()) {
+            QString latest = tag;
+            latest.remove(QRegularExpression(QStringLiteral("^[vV]")));
+            info[QStringLiteral("latest")] = latest;
+            info[QStringLiteral("tag")] = tag;
+            if (link.isEmpty())
+                link = QStringLiteral("https://github.com/%1/releases/tag/%2")
+                           .arg(sjj::GITHUB_REPO, tag);
+            info[QStringLiteral("html_url")] = link;
+            info[QStringLiteral("name")] = tag;
+            info[QStringLiteral("body")] = QTextDocumentFragment::fromHtml(content).toPlainText();
+            // 发布附件名固定为 SuperCOM.exe，可直接按 tag 拼接下载地址
+            info[QStringLiteral("exe_url")] =
+                QStringLiteral("https://github.com/%1/releases/download/%2/SuperCOM.exe")
+                    .arg(sjj::GITHUB_REPO, tag);
+        } else {
+            m_lastError += QStringLiteral(" / Releases 源未找到版本信息");
+        }
+    } else {
+        const int httpStatus =
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QString atomErr = reply->errorString();
+        if (httpStatus > 0)
+            atomErr += QStringLiteral(" (HTTP %1)").arg(httpStatus);
+        m_lastError += QStringLiteral(" / Releases 源: ") + atomErr;
+    }
+    reply->deleteLater();
+    emit resultReady(info, m_manual);
 }
 
 // ================= ExeDownloader =================

@@ -25,8 +25,11 @@ signals:
 
 private slots:
     void onFinished();
+    void onAtomFinished();
 
 private:
+    void requestAtomFallback();
+
     QNetworkAccessManager m_nam;
     QNetworkReply* m_reply = nullptr;
     bool m_manual = false;

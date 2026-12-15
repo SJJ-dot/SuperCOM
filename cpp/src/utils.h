@@ -25,6 +25,10 @@ inline const QString GITHUB_URL = QStringLiteral("https://github.com/SJJ-dot/Sup
 inline const QString GITHUB_REPO = QStringLiteral("SJJ-dot/SuperCOM");
 inline const QString UPDATE_CHECK_URL =
     QStringLiteral("https://api.github.com/repos/SJJ-dot/SuperCOM/releases/latest");
+// Releases Atom 源：不走 GitHub API 匿名配额（60 次/小时/IP，TUN/共享代理出口极易 403），
+// API 限流或失败时作为兜底获取最新版本号与更新说明。
+inline const QString UPDATE_ATOM_URL =
+    QStringLiteral("https://github.com/SJJ-dot/SuperCOM/releases.atom");
 
 inline const QStringList DEFAULT_BAUDRATES = {
     QStringLiteral("1200"), QStringLiteral("2400"), QStringLiteral("4800"),
