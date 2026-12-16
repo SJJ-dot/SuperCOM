@@ -37,19 +37,17 @@ TitleBar::TitleBar(QWidget* window, bool appBar) : QWidget(window), m_win(window
     }
     m_lblTitle->setStyleSheet(QStringLiteral("padding-left:4px;"));
     h->addWidget(m_lblTitle);
-    if (m_appBar) {
-        // 版本号右侧紧跟 GitHub 图标（点击打开开源地址）
-        m_btnGithub = new QToolButton(this);
-        m_btnGithub->setObjectName(QStringLiteral("btn_github"));
-        m_btnGithub->setFixedSize(24, 24);
-        m_btnGithub->setIconSize(QSize(18, 18));
-        m_btnGithub->setToolTip(QStringLiteral("打开开源地址"));
-        connect(m_btnGithub, &QToolButton::clicked, this, &TitleBar::githubClicked);
-        h->addWidget(m_btnGithub);
-    }
     h->addStretch(1);
 
-    // 按钮：示波器 → 主题切换 → 最小化 → 最大化 → 关闭
+    // 按钮：开源(GitHub) → 示波器 → 主题切换 → 最小化 → 最大化 → 关闭
+    m_btnGithub = new QToolButton(this);
+    m_btnGithub->setObjectName(QStringLiteral("btn_github"));
+    m_btnGithub->setIconSize(QSize(18, 18));
+    m_btnGithub->setToolTip(QStringLiteral("打开开源地址"));
+    connect(m_btnGithub, &QToolButton::clicked, this, &TitleBar::githubClicked);
+    m_btnGithub->setFixedSize(30, 30);
+    h->addWidget(m_btnGithub);
+
     m_btnOsc = new QToolButton(this);
     m_btnOsc->setObjectName(QStringLiteral("btn_oscil"));
     m_btnOsc->setIconSize(QSize(16, 16));
@@ -76,6 +74,7 @@ TitleBar::TitleBar(QWidget* window, bool appBar) : QWidget(window), m_win(window
     }
     // 子窗口标题栏：不显示示波器/主题这两个主窗口专有按钮
     if (!m_appBar) {
+        m_btnGithub->hide();
         m_btnOsc->hide();
         m_btnTheme->hide();
     }

@@ -26,14 +26,17 @@ signals:
 private slots:
     void onFinished();
     void onAtomFinished();
+    void onCompareFinished();
 
 private:
     void requestAtomFallback();
+    void requestCompareFallback(const QVariantMap& info);
 
     QNetworkAccessManager m_nam;
     QNetworkReply* m_reply = nullptr;
     bool m_manual = false;
     QString m_lastError;
+    QVariantMap m_pendingInfo;
 };
 
 class ExeDownloader : public QThread {

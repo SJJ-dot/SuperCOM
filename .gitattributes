@@ -1,0 +1,4 @@
+# 批处理/PowerShell 脚本按 CRLF 检出，避免 cmd 解析 LF 批处理失败（CI 使用 core.autocrlf=false 检出）
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

@@ -18,6 +18,55 @@
 
 #include "utils.h"
 
+namespace {
+// Release 正文是否只有 GitHub 自动生成的 "Full Changelog" 占位（没有实际更新条目）
+bool bodyHasOnlyChangelogPlaceholder(const QString& body) {
+    const QString t = body.trimmed();
+    if (t.isEmpty())
+        return true;
+    const QStringList lines = t.split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const QString s = line.trimmed();
+        if (s.isEmpty())
+            continue;
+        if (!s.contains(QStringLiteral("Full Changelog"), Qt::CaseInsensitive))
+            return false;
+    }
+    return true;
+}
+
+// 从占位正文里提取比较范围（如 "v2.5.2...v2.5.3"）
+QString extractCompareSpec(const QString& body) {
+    QRegularExpression urlRe(QStringLiteral("compare/([^\\s)\\]\"'<>]+)"));
+    const auto um = urlRe.match(body);
+    if (um.hasMatch())
+        return um.captured(1);
+    QRegularExpression rangeRe(
+        QStringLiteral("([A-Za-z0-9][A-Za-z0-9._-]*\\.\\.\\.[A-Za-z0-9][A-Za-z0-9._-]*)"));
+    const auto rm = rangeRe.match(body);
+    return rm.hasMatch() ? rm.captured(1) : QString();
+}
+
+// 将 GitHub compare API 返回的 commits 转成简洁的更新条目
+QString notesFromCompareJson(const QByteArray& data) {
+    const QJsonObject root = QJsonDocument::fromJson(data).object();
+    const QJsonArray commits = root.value(QStringLiteral("commits")).toArray();
+    QStringList lines;
+    for (const QJsonValue& cv : commits) {
+        const QJsonObject co = cv.toObject();
+        const QString msg =
+            co.value(QStringLiteral("commit")).toObject().value(QStringLiteral("message")).toString();
+        const QString subject = msg.section(QLatin1Char('\n'), 0, 0).trimmed();
+        if (subject.isEmpty() || subject.startsWith(QStringLiteral("Merge "), Qt::CaseInsensitive))
+            continue;
+        const QString line = QStringLiteral("- ") + subject;
+        if (!lines.contains(line))
+            lines.append(line);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+} // namespace
+
 // ================= UpdateChecker =================
 
 UpdateChecker::UpdateChecker(QObject* parent) : QObject(parent) {}
@@ -85,7 +134,46 @@ void UpdateChecker::onFinished() {
         requestAtomFallback();
         return;
     }
+    // 发布说明只是 "Full Changelog: ..." 占位时，改从 compare 提交记录生成实际更新内容
+    if (bodyHasOnlyChangelogPlaceholder(info.value(QStringLiteral("body")).toString())) {
+        requestCompareFallback(info);
+        return;
+    }
     emit resultReady(info, manual);
+}
+
+void UpdateChecker::requestCompareFallback(const QVariantMap& info) {
+    const QString spec =
+        extractCompareSpec(info.value(QStringLiteral("body")).toString());
+    if (spec.isEmpty()) {
+        // 没有可用的比较范围，保留原信息（避免卡住流程）
+        const bool manual = m_manual;
+        emit resultReady(info, manual);
+        return;
+    }
+    m_pendingInfo = info;
+    QNetworkRequest req{QUrl(QStringLiteral("https://api.github.com/repos/%1/compare/%2")
+                                 .arg(sjj::GITHUB_REPO, spec))};
+    req.setRawHeader("User-Agent", QStringLiteral("SuperCOM/%1").arg(APP_VERSION).toUtf8());
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    m_reply = m_nam.get(req);
+    connect(m_reply, &QNetworkReply::finished, this, &UpdateChecker::onCompareFinished);
+}
+
+void UpdateChecker::onCompareFinished() {
+    QNetworkReply* reply = qobject_cast<QNetworkReply*>(sender());
+    if (!reply)
+        return;
+    m_reply = nullptr;
+    QVariantMap info = m_pendingInfo;
+    m_pendingInfo.clear();
+    if (reply->error() == QNetworkReply::NoError) {
+        const QString notes = notesFromCompareJson(reply->readAll());
+        if (!notes.isEmpty())
+            info[QStringLiteral("body")] = notes;
+    }
+    reply->deleteLater();
+    emit resultReady(info, m_manual);
 }
 
 void UpdateChecker::requestAtomFallback() {
@@ -159,6 +247,11 @@ void UpdateChecker::onAtomFinished() {
         m_lastError += QStringLiteral(" / Releases 源: ") + atomErr;
     }
     reply->deleteLater();
+    if (!info.isEmpty()
+        && bodyHasOnlyChangelogPlaceholder(info.value(QStringLiteral("body")).toString())) {
+        requestCompareFallback(info);
+        return;
+    }
     emit resultReady(info, m_manual);
 }
 

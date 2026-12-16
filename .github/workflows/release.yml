@@ -30,6 +30,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 需要完整历史/tag 以在 tag 发布时生成相对上一版本的提交说明
+          fetch-depth: 0
 
       # 工具链缓存：w64devkit(~100MB) + ninja，避免每次下载
       - name: Cache toolchain
@@ -78,6 +81,11 @@ jobs:
           }
           foreach ($lib in 'libQt6Core.a','libQt6Gui.a','libQt6Widgets.a','libQt6Network.a','libQt6SerialPort.a','libQt6Core5Compat.a') {
             if (-not (Test-Path "$prefix\lib\$lib")) { throw "missing static Qt lib: $lib" }
+          }
+          # 防止压缩包内时间戳因时区解释成为未来时间，导致 ninja 反复重跑 CMake
+          $now = Get-Date
+          Get-ChildItem -LiteralPath $prefix -Recurse -Force | ForEach-Object {
+            if ($_.LastWriteTime -gt $now) { $_.LastWriteTime = $now.AddDays(-1) }
           }
           Write-Host "Static Qt ready at $prefix"
 
@@ -167,6 +175,29 @@ jobs:
             cpp/dist_static/SuperCOM.exe
           fail_on_unmatched_files: false
 
+      # tag 推送时用提交信息生成实际更新说明（GitHub 自动生成的仅含 Full Changelog 占位）
+      - name: Generate release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $prev = ""
+          try { $prev = (git describe --tags --abbrev=0 "$tag^" 2>$null | Select-Object -First 1) } catch { $prev = "" }
+          if ($prev) {
+            $log = git log "$prev..$tag" --no-merges --pretty=format:"- %s"
+          } else {
+            $log = git log "$tag" -n 20 --no-merges --pretty=format:"- %s"
+          }
+          $lines = @($log | Where-Object { $_ -and $_.Trim() })
+          if ($lines.Count -eq 0) {
+            $lines = @("- 详见提交记录：https://github.com/$env:GITHUB_REPOSITORY/commits/$tag")
+          }
+          $content = (($lines | ForEach-Object { $_.TrimEnd() }) -join "`n") + "`n"
+          [System.IO.File]::WriteAllText("$env:GITHUB_WORKSPACE\release_notes.md", $content, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "release notes ($($lines.Count) lines):"
+          Write-Host $content
+          exit 0
+
       # 仅在 tag 推送时创建正式 Release（手动触发则跳过，仅构建验证）
       - name: Create Release & upload
         if: startsWith(github.ref, 'refs/tags/')
@@ -174,5 +205,6 @@ jobs:
         with:
           files: |
             cpp/dist_static/SuperCOM.exe
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false
           fail_on_unmatched_files: false

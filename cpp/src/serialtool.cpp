@@ -1238,8 +1238,10 @@ void SerialTool::showUpdateDialog(const QVariantMap& info) {
     const QString body = info.value(QStringLiteral("body")).toString().trimmed();
     if (!body.isEmpty()) {
         QStringList lines = body.split(QLatin1Char('\n'));
-        while (lines.size() > 6)
-            lines.removeLast();
+        if (lines.size() > 20) {
+            lines = lines.mid(0, 20);
+            lines << QStringLiteral("…");
+        }
         box.setInformativeText(QStringLiteral("更新说明：\n") + lines.join(QLatin1Char('\n')));
     }
     auto* btnUpdate = box.addButton(QStringLiteral("立即更新"), QMessageBox::AcceptRole);
