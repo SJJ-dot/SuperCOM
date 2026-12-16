@@ -8,7 +8,7 @@ Windows 串口调试工具，功能与原 PySide6 版（`../sjj_com_tool.py`）�
 | 项目 | 要求 |
 |------|------|
 | Qt | **Qt 6.8.2 静态库（MinGW x64）**：使用仓库内置 `prebuilt/qt-static-6.8.2-win64.zip`，无需另装 Qt |
-| 编译器 | MinGW-w64 GCC 13.x（64 位，GitHub Actions 使用 w64devkit v1.23.0） |
+| 编译器 | MinGW-w64 GCC 14.1（w64devkit v1.23.0） |
 | 构建工具 | CMake 3.16+、Ninja |
 | 操作系统 | Windows 10/11（DWM 阴影/圆角仅 Windows 生效） |
 
@@ -25,8 +25,8 @@ build_static.bat
 ```
 
 脚本流程：
-1. 检查 MinGW 工具链（`W64DEVKIT`，默认 `D:\dev\toolchains\w64devkit`）与 ninja；
-2. 若 `QT_STATIC_PREFIX`（默认 `D:\dev\qt-static-6.8.2`）下没有静态 Qt，则自动解压仓库自带的 `prebuilt\qt-static-6.8.2-win64.zip`；
+1. 检查 MinGW 工具链（`W64DEVKIT`，默认仓库内 `toolchain/w64devkit`，也支持 `toolchain/cmake` 内置 CMake）与 ninja；
+2. 若 `QT_STATIC_PREFIX`（默认仓库内 `qt-static`）下没有静态 Qt，则自动解压仓库自带的 `prebuilt\qt-static-6.8.2-win64.zip`；
 3. 仅编译本项目 `src/` 源码并静态链接，输出 `dist_static\SuperCOM.exe`（strip 后约 17 MB）。
 
 手动 CMake 流程（静态 Qt 前缀需先解压好）：
@@ -87,7 +87,9 @@ cpp/
 
 ## 静态单文件构建说明（唯一构建方式）
 
-`build_static.bat` 的环境变量覆盖项：`W64DEVKIT`（工具链目录）、`QT_STATIC_PREFIX`（静态 Qt 解压/安装目录）。
+`build_static.bat` 的环境变量覆盖项：`W64DEVKIT`（工具链目录，默认 `<repo>/toolchain/w64devkit`）、`QT_STATIC_PREFIX`（静态 Qt 解压/安装目录，默认 `<repo>/qt-static`）。
+
+本地依赖目录（均已加入 `.gitignore`，不提交）：`qt-src/`（静态 Qt 源码与构建目录）、`qt-static/`（静态 Qt 安装/解压目录）、`toolchain/`（本地 MinGW/CMake）；仅 `prebuilt/` 预编译静态库包随仓库提交。
 
 - 仓库自带 `prebuilt/qt-static-6.8.2-win64.zip`，脚本只负责解压并编译应用，不包含编译 Qt 源码的步骤。
 - 产物 `dist_static/SuperCOM.exe`（strip 后约 17 MB）为**纯静态链接**：

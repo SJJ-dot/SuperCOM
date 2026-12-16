@@ -15,19 +15,19 @@ REM   4. Copy to dist_static\SuperCOM.exe and strip
 REM
 REM  Overridable config (environment variables):
 REM    W64DEVKIT          MinGW toolchain dir
-REM                       (default: D:\dev\toolchains\w64devkit)
+REM                       (default: <repo>\toolchain\w64devkit)
 REM    QT_STATIC_PREFIX   Static Qt install/extract dir
-REM                       (default: D:\dev\qt-static-6.8.2)
+REM                       (default: <repo>\qt-static)
 REM ============================================================
 
 set "QT_VERSION=6.8.2"
+set "APP_DIR=%~dp0"
 
-REM ---------- paths ----------
-if "%W64DEVKIT%"=="" set "W64DEVKIT=D:\dev\toolchains\w64devkit"
-if "%QT_STATIC_PREFIX%"=="" set "QT_STATIC_PREFIX=D:\dev\qt-static-%QT_VERSION%"
+REM ---------- paths (repo-local defaults) ----------
+if "%W64DEVKIT%"=="" set "W64DEVKIT=%APP_DIR%..\toolchain\w64devkit"
+if "%QT_STATIC_PREFIX%"=="" set "QT_STATIC_PREFIX=%APP_DIR%..\qt-static"
 
 set "TOOLCHAIN_BIN=%W64DEVKIT%\bin"
-set "APP_DIR=%~dp0"
 
 echo.
 echo ==== SuperCOM static build ====
@@ -42,6 +42,8 @@ if not exist "%TOOLCHAIN_BIN%\gcc.exe" (
     exit /b 1
 )
 set "PATH=%TOOLCHAIN_BIN%;%PATH%"
+REM 仓库内置 CMake（toolchain\cmake\bin）优先，CI 等环境可继续使用系统 cmake
+if exist "%APP_DIR%..\toolchain\cmake\bin\cmake.exe" set "PATH=%APP_DIR%..\toolchain\cmake\bin;%PATH%"
 set "CC=%TOOLCHAIN_BIN%\gcc.exe"
 set "CXX=%TOOLCHAIN_BIN%\g++.exe"
 "%TOOLCHAIN_BIN%\gcc.exe" --version 2>nul | findstr /b "gcc"

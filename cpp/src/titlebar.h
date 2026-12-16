@@ -30,6 +30,7 @@ signals:
     void versionClicked();   // 点击版本号（检查更新）
     void themeClicked();     // 点击主题切换按钮
     void oscilloClicked();   // 点击示波器按钮
+    void githubClicked();    // 点击 GitHub 图标（打开开源地址）
 
 protected:
     void mousePressEvent(QMouseEvent* e) override;
@@ -46,6 +47,7 @@ private:
     QHBoxLayout* m_lay = nullptr;
     QLabel* m_lblIcon = nullptr;
     QLabel* m_lblTitle = nullptr;
+    QToolButton* m_btnGithub = nullptr;
     QToolButton* m_btnOsc = nullptr;
     QToolButton* m_btnTheme = nullptr;
     QToolButton* m_btnMin = nullptr;

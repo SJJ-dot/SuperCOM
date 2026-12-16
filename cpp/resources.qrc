@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file alias="imgs/ic_xue_xi.png">../imgs/ic_xue_xi.png</file>
+        <file alias="imgs/github.png">../imgs/github.png</file>
     </qresource>
 </RCC>

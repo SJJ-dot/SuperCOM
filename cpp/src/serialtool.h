@@ -328,7 +328,6 @@ private:
     QToolButton* m_btnRestart = nullptr;
     QLabel* m_lblSr = nullptr;
     QLabel* m_lblHandshake = nullptr;
-    QLabel* m_lblApp = nullptr;
 
     ThemeCheckBox* m_chkMsLoop = nullptr;
     QLineEdit* m_entryMsInterval = nullptr;

@@ -28,17 +28,25 @@ TitleBar::TitleBar(QWidget* window, bool appBar) : QWidget(window), m_win(window
     // 标题 + 版本号（剥掉前导 v 再拼，避免 "vv1.0.3"）
     m_lblTitle = new QLabel(this);
     if (m_appBar) {
-        QString ver = QString::fromUtf8(APP_VERSION);
-        while (ver.startsWith(QLatin1Char('v')) || ver.startsWith(QLatin1Char('V')))
-            ver.remove(0, 1);
-        m_lblTitle->setText(QStringLiteral("%1  v%2").arg(sjj::APP_TITLE, ver));
+        m_lblTitle->setTextFormat(Qt::RichText);
         m_lblTitle->setCursor(Qt::PointingHandCursor);
         m_lblTitle->setToolTip(QStringLiteral("点击检查更新"));
+        connect(m_lblTitle, &QLabel::linkActivated, this, [this] { emit versionClicked(); });
     } else {
         m_lblTitle->setText(window->windowTitle());
     }
     m_lblTitle->setStyleSheet(QStringLiteral("padding-left:4px;"));
     h->addWidget(m_lblTitle);
+    if (m_appBar) {
+        // 版本号右侧紧跟 GitHub 图标（点击打开开源地址）
+        m_btnGithub = new QToolButton(this);
+        m_btnGithub->setObjectName(QStringLiteral("btn_github"));
+        m_btnGithub->setFixedSize(24, 24);
+        m_btnGithub->setIconSize(QSize(18, 18));
+        m_btnGithub->setToolTip(QStringLiteral("打开开源地址"));
+        connect(m_btnGithub, &QToolButton::clicked, this, &TitleBar::githubClicked);
+        h->addWidget(m_btnGithub);
+    }
     h->addStretch(1);
 
     // 按钮：示波器 → 主题切换 → 最小化 → 最大化 → 关闭
@@ -99,6 +107,18 @@ void TitleBar::applyTheme(const sjj::ThemeColors& t, const QString& themeName) {
     // 标题栏配色由全局 QSS #titleBar 选择器控制；此处仅更新主题切换按钮图标
     const QColor iconColor(t.value(QStringLiteral("titlebar_fg")));
     m_btnOsc->setIcon(sjj::makeOscilloIcon(iconColor, 16));
+    if (m_btnGithub)
+        m_btnGithub->setIcon(sjj::makeGithubIcon(iconColor, 18));
+    if (m_appBar && m_lblTitle) {
+        QString ver = QString::fromUtf8(APP_VERSION);
+        while (ver.startsWith(QLatin1Char('v')) || ver.startsWith(QLatin1Char('V')))
+            ver.remove(0, 1);
+        m_lblTitle->setText(
+            QStringLiteral("<span style=\"color:%1;\">%2  v%3</span> "
+                           "<a href=\"check-update\" style=\"color:%4;text-decoration:none;\">检查更新</a>")
+                .arg(t.value(QStringLiteral("titlebar_fg")), sjj::APP_TITLE, ver,
+                     t.value(QStringLiteral("link_color"))));
+    }
     if (themeName == QStringLiteral("dark")) {   // 当前深色 → 显示亮色太阳（点击切回浅色）
         m_btnTheme->setIcon(sjj::makeSunIcon(iconColor));
         m_btnTheme->setToolTip(QStringLiteral("切换到浅色模式"));
@@ -123,7 +143,7 @@ void TitleBar::toggleMax() {
 void TitleBar::mousePressEvent(QMouseEvent* e) {
     if (e->button() == Qt::LeftButton) {
         QWidget* child = childAt(e->position().toPoint());
-        // 版本号/图标区域不启动拖动（点击版本号用于检查更新）
+        // 版本号/检查更新/图标区域不启动拖动（点击用于检查更新）
         if (m_appBar && (child == m_lblTitle || child == m_lblIcon)) {
             QWidget::mousePressEvent(e);
             return;
@@ -160,7 +180,8 @@ void TitleBar::mouseMoveEvent(QMouseEvent* e) {
 void TitleBar::mouseReleaseEvent(QMouseEvent* e) {
     if (e->button() == Qt::LeftButton) {
         // 版本号区域点击且本次未拖动 → 手动检查更新（仅主窗口标题栏）
-        if (m_appBar && !m_pressed && m_lblTitle->geometry().contains(e->position().toPoint())) {
+        if (m_appBar && !m_pressed
+            && m_lblTitle->geometry().contains(e->position().toPoint())) {
             emit versionClicked();
             e->accept();
             return;

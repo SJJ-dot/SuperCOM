@@ -356,4 +356,25 @@ QIcon makeOscilloIcon(const QColor& color, int size) {
     return QIcon(pm);
 }
 
+QIcon makeGithubIcon(const QColor& color, int size) {
+    // 资源为白色单色掩码（256px），按传入颜色着色并生成多分辨率图标，保证高 DPI 清晰
+    QPixmap src(QStringLiteral(":/imgs/github.png"));
+    if (src.isNull())
+        return QIcon();
+    QPixmap tinted(src.size());
+    tinted.fill(Qt::transparent);
+    QPainter p(&tinted);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p.drawPixmap(0, 0, src);
+    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    p.fillRect(tinted.rect(), color);
+    p.end();
+    QIcon icon;
+    for (int s : {size, size * 2, size * 3}) {
+        if (s > 0 && s <= 512)
+            icon.addPixmap(tinted.scaled(s, s, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+    return icon;
+}
+
 } // namespace sjj

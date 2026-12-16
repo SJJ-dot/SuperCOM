@@ -545,6 +545,7 @@ void SerialTool::buildUi() {
     connect(m_titleBar, &TitleBar::versionClicked, this, &SerialTool::checkUpdateManual);
     connect(m_titleBar, &TitleBar::themeClicked, this, &SerialTool::toggleTheme);
     connect(m_titleBar, &TitleBar::oscilloClicked, this, &SerialTool::toggleOscilloscope);
+    connect(m_titleBar, &TitleBar::githubClicked, this, &SerialTool::openGithub);
     // 示波器独立浮窗（带系统标题栏），主窗口销毁时一并销毁
     m_oscillo = new Oscilloscope(this);
     m_oscillo->setWindowFlag(Qt::Window, true);
@@ -1104,11 +1105,6 @@ void SerialTool::buildUi() {
     m_sbLay->addWidget(m_lblSr);
     m_lblHandshake = new QLabel(QStringLiteral("CTS=0 DSR=0 RLSD=0"), m_statusBar);
     m_sbLay->addWidget(m_lblHandshake);
-    m_lblApp = new QLabel(m_statusBar);
-    m_lblApp->setOpenExternalLinks(false);
-    m_lblApp->setCursor(Qt::PointingHandCursor);
-    connect(m_lblApp, &QLabel::linkActivated, this, &SerialTool::openGithub);
-    m_sbLay->addWidget(m_lblApp);
     outer->addWidget(m_statusBar);
 
     // 定时发送
@@ -1143,9 +1139,7 @@ void SerialTool::applyTheme(const QString& themeName) {
                            "border-radius:6px;}")
             .arg(m_themeC.value(QStringLiteral("panel_bg")))
             .arg(m_themeC.value(QStringLiteral("panel_border"))));
-    m_lblApp->setText(
-        QStringLiteral("<a href=\"github\" style=\"color:%1;\">SuperCOM</a>")
-            .arg(m_themeC.value(QStringLiteral("link_color"))));
+
     const auto checkboxes = findChildren<ThemeCheckBox*>();
     for (auto* cb : checkboxes)
         cb->setThemeColors(m_themeC);

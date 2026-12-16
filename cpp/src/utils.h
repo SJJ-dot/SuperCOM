@@ -107,5 +107,6 @@ bool versionIsNewer(const QString& latest, const QString& current);
 QIcon makeSunIcon(const QColor& color, int size = 14);   // 亮色实心圆
 QIcon makeMoonIcon(const QColor& color, int size = 14);  // 月亮
 QIcon makeOscilloIcon(const QColor& color, int size = 14); // 示波器波形
+QIcon makeGithubIcon(const QColor& color, int size = 16);  // GitHub 标志
 
 } // namespace sjj
