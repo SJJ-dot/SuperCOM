@@ -2912,6 +2912,7 @@ void SerialTool::refreshMsRows() {
             row->addWidget(chkWrap);
             auto* ent = new QLineEdit(me.content, page);
             ent->setPlaceholderText(QStringLiteral("命令内容"));
+            ent->setCursorPosition(0);   // 默认从左侧开头显示，超出部分右侧截断
             ent->setToolTip(QStringLiteral("勾选左侧复选框按十六进制解析，不勾选按文本发送"));
             connect(ent, &QLineEdit::textChanged, this, [this, groupIndex, ei](const QString& t) {
                 const int g = groupIndex();
