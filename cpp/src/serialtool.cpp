@@ -3906,6 +3906,8 @@ void SerialTool::saveParams(bool silent) {
     o[QStringLiteral("last_send_hex")] = m_lastSendHex;
     o[QStringLiteral("window_w")] = width();
     o[QStringLiteral("window_h")] = height();
+    o[QStringLiteral("window_x")] = x();
+    o[QStringLiteral("window_y")] = y();
     // 用面板自身的隐藏状态：m_msTabs 是子控件，父面板 hide 时它的 isHidden() 仍为 false
     o[QStringLiteral("panel_visible")] = !m_msPanel->isHidden();
     o[QStringLiteral("panel_tab")] = m_msTabs->currentIndex();
@@ -4161,11 +4163,13 @@ void SerialTool::loadParamsInner(bool silent) {
     m_lastSendHex = o.value(QStringLiteral("last_send_hex")).toString();
     m_sendHexPrev = m_chkSendHex->isChecked();
     loadSendSlot();
-    // 窗口大小恢复（校验最小值与屏幕范围）
+    // 窗口位置/大小恢复（校验最小值与屏幕范围）
     const int w = o.value(QStringLiteral("window_w")).toInt(0);
     const int h = o.value(QStringLiteral("window_h")).toInt(0);
+    int ww = width(), hh = height();
     if (w >= minimumWidth() && h >= minimumHeight()) {
-        int ww = w, hh = h;
+        ww = w;
+        hh = h;
         if (screen()) {
             const QRect geo = screen()->availableGeometry();
             if (ww > geo.width())
@@ -4174,6 +4178,21 @@ void SerialTool::loadParamsInner(bool silent) {
                 hh = geo.height();
         }
         resize(ww, hh);
+    }
+    // 窗口位置恢复：仅当记录位置仍在某个屏幕可见范围内时生效（避免显示器变更后窗口跑出屏幕）
+    if (o.contains(QStringLiteral("window_x")) && o.contains(QStringLiteral("window_y"))) {
+        const int px = o.value(QStringLiteral("window_x")).toInt();
+        const int py = o.value(QStringLiteral("window_y")).toInt();
+        const QRect wr(px, py, ww, hh);
+        bool visible = false;
+        for (QScreen* sc : QGuiApplication::screens()) {
+            if (sc->availableGeometry().intersects(wr)) {
+                visible = true;
+                break;
+            }
+        }
+        if (visible)
+            move(px, py);
     }
     // 命令面板（快捷命令）显示状态恢复：完全按上次的开/关状态
     const int tabIdx = o.value(QStringLiteral("panel_tab")).toInt(0);
