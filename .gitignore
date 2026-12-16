@@ -1,8 +1,5 @@
-# ===== C++ / CMake 构建产物 =====
-cpp/build/
-cpp/build_mingw/
+# ===== C++ / CMake 构建产物（仅静态构建） =====
 cpp/build_static/
-cpp/dist/
 cpp/dist_static/
 cpp/_*.bat
 *.user
@@ -20,6 +17,10 @@ _sjj_update.bat
 
 # ===== 遗留虚拟环境（待清理，防误提交） =====
 /venv/
+
+# ===== 本地静态构建测试产物（体积大，勿提交） =====
+/_qt-src/
+/_qt-static/
 
 # ===== IDE =====
 .idea/

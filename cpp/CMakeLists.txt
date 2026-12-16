@@ -66,18 +66,23 @@ target_link_libraries(SuperCOM PRIVATE
     Qt6::Core5Compat
 )
 
-# ===== 静态链接 Qt（Qt 官方无预编译静态 MinGW 包，需自行编译） =====
-# 检测 Qt 是否为静态库；静态模式导入平台/样式插件并定义 SUPERCOM_STATIC_BUILD
+# ===== 仅支持全静态链接（已移除动态库构建配置） =====
+# 静态 Qt 使用仓库内置预编译包 prebuilt/qt-static-6.8.2-win64.zip
+# （build_static.bat 会自动解压到 QT_STATIC_PREFIX；也可手动解压后传 CMAKE_PREFIX_PATH）
 get_target_property(_qt_core_type Qt6::Core TYPE)
-if(_qt_core_type STREQUAL "STATIC_LIBRARY")
-    target_compile_definitions(SuperCOM PRIVATE SUPERCOM_STATIC_BUILD)
-    target_link_libraries(SuperCOM PRIVATE
-        Qt6::QWindowsIntegrationPlugin
-        Qt6::QModernWindowsStylePlugin
-    )
-    # 全静态链接：libgcc/libstdc++/winpthread 均静态，exe 只依赖系统 DLL
-    target_link_options(SuperCOM PRIVATE -static -static-libgcc -static-libstdc++)
+if(NOT _qt_core_type STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR
+        "SuperCOM 仅支持静态链接 Qt，检测到的 Qt6::Core 类型为 '${_qt_core_type}'。\n"
+        "请使用仓库内置静态 Qt：运行 cpp/build_static.bat（自动解压 prebuilt/qt-static-6.8.2-win64.zip），\n"
+        "或手动解压该包后将 -DCMAKE_PREFIX_PATH 指向解压目录。")
 endif()
+target_compile_definitions(SuperCOM PRIVATE SUPERCOM_STATIC_BUILD)
+target_link_libraries(SuperCOM PRIVATE
+    Qt6::QWindowsIntegrationPlugin
+    Qt6::QModernWindowsStylePlugin
+)
+# 全静态链接：libgcc/libstdc++/winpthread 均静态，exe 只依赖系统 DLL
+target_link_options(SuperCOM PRIVATE -static -static-libgcc -static-libstdc++)
 
 # 版本号注入（可被 CI 覆盖，例如：-DAPP_VERSION=2.0.3）
 if(NOT DEFINED APP_VERSION)

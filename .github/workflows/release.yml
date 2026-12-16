@@ -1,14 +1,14 @@
 name: build-release
 
 # 触发方式：
-#   - 推送 v* 标签（如 v2.1.0）→ 从 master 缓存恢复 Qt → 编译应用 → 创建 Release
-#   - 手动触发（Actions 页面 Run workflow）→ 同 master 推送
+#   - 推送 v* 标签（如 v2.1.0）→ 解压仓库内置预编译静态 Qt → 编译应用 → 创建 Release
+#   - 手动触发（Actions 页面 Run workflow）→ 编译应用并更新 dev-build 草稿
 #
-# ⚠️ 缓存作用域：GitHub Actions 缓存按分支/tag 隔离，不同 tag 之间互不可见。
-#    tag 触发的 workflow 只能读取默认分支(master)的缓存。因此 Qt 编译必须在
-#    master 上执行并保存缓存，tag 触发时仅恢复缓存——否则每个新 tag 都要全量
-#    重编 Qt（~37 分钟）。详见:
-#    https://docs.github.com/en/actions/using-workflows/caching-dependencies-to-speed-up-workflows#restrictions-for-accessing-a-cache
+# 加速方案（2026-12-16）：
+#   静态 Qt 6.8.2（MinGW x64，已裁剪为应用所需模块）已打包进仓库：
+#     prebuilt/qt-static-6.8.2-win64.zip (~53 MB)
+#   CI 不再下载/编译 Qt 源码，只编译本项目 cpp/src 下的源文件（配合 app 构建目录缓存，
+#   无改动/单文件改动时只需数秒到十几秒).
 on:
   push:
     tags:
@@ -19,132 +19,80 @@ permissions:
   contents: write
 
 jobs:
-  # ============ job 1: 编译静态 Qt 库（仅在 master 分支执行并缓存） ============
-  # actions/cache 只在 job 成功时保存。把 Qt 编译拆成独立 job，
-  # 即使后续应用编译失败，Qt 缓存也已被保存，下次不再全量重编。
-  #
-  # ⚠️ 只在分支(非 tag)上运行：tag 缓存作用域互相隔离，在 tag 上保存的缓存
-  #    其他 tag 无法访问。在 master 上保存的缓存所有 tag/分支都能读取。
-  build-qt-static:
-    name: Build static Qt libs (cached)
-    runs-on: windows-latest
-    if: github.ref_type == 'branch'
-    timeout-minutes: 90
-    env:
-      W64DEVKIT: ${{ github.workspace }}\w64devkit
-      QT_SRC: ${{ github.workspace }}\qt-src
-      QT_STATIC_PREFIX: ${{ github.workspace }}\qt-static
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download w64devkit (MinGW gcc 13)
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-1.23.0.zip" -OutFile w64devkit.zip
-          Expand-Archive w64devkit.zip -DestinationPath "$env:GITHUB_WORKSPACE" -Force
-          & "$env:GITHUB_WORKSPACE\w64devkit\bin\gcc.exe" --version | Select-Object -First 1
-
-      # w64devkit v1.23.0 不包含 ninja，单独下载放入其 bin
-      - name: Download ninja (for w64devkit v1.23.0)
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip" -OutFile ninja.zip
-          Expand-Archive ninja.zip -DestinationPath "$env:GITHUB_WORKSPACE\ninja" -Force
-          Copy-Item "$env:GITHUB_WORKSPACE\ninja\ninja.exe" "$env:GITHUB_WORKSPACE\w64devkit\bin\ninja.exe" -Force
-
-      - name: Cache Qt sources
-        id: cache-qt-src
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ github.workspace }}\qt-src\qtbase
-            ${{ github.workspace }}\qt-src\qt5compat
-            ${{ github.workspace }}\qt-src\qtserialport
-          key: qt-src-6.8.2-${{ runner.os }}
-
-      # 编译好的静态 Qt 库缓存：本 job 成功即保存，后续 job 命中则跳过全量编译
-      # v2: Qt 库改用 -Os + -ffunction-sections 重编（配合应用 --gc-sections 瘦身）
-      # v3: 追加 feature 裁剪 -no-feature-udp/sctp/dtls/jpeg，进一步瘦身
-      #     每次 Qt 编译参数变化都要升版本号，否则旧缓存命中导致新参数不生效
-      - name: Cache static Qt libs
-        id: cache-qt-static
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}\qt-static
-          key: qt-static-6.8.2-${{ runner.os }}-v3
-
-      # 关键修复：只有缓存未命中才编译 Qt，命中则跳过 30 分钟构建
-      - name: Build static Qt libs only (QT_ONLY=1)
-        if: steps.cache-qt-static.outputs.cache-hit != 'true'
-        shell: cmd
-        run: |
-          set QT_ONLY=1
-          call cpp\build_static.bat
-
-      # 调试信息：便于确认是否命中缓存
-      - name: Cache debug info
-        shell: pwsh
-        run: |
-          Write-Host "cache-hit(static): ${{ steps.cache-qt-static.outputs.cache-hit }}"
-          if (Test-Path "$env:GITHUB_WORKSPACE\qt-static") {
-            Write-Host "qt-static exists"
-          } else {
-            Write-Host "qt-static missing"
-          }
-
-  # ============ job 2: 恢复缓存 → 编译应用 → strip → 发布 ============
   build-app:
     name: Build & release app
-    needs: build-qt-static
-    # master 推送时 build-qt-static 正常执行 → 本 job 等其完成后运行
-    # tag 推送时 build-qt-static 被跳过(skipped) → 本 job 仍需运行，
-    # 从 master 缓存恢复 Qt 库后直接编译应用
-    if: ${{ !cancelled() && (needs.build-qt-static.result == 'success' || needs.build-qt-static.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       W64DEVKIT: ${{ github.workspace }}\w64devkit
-      QT_SRC: ${{ github.workspace }}\qt-src
       QT_STATIC_PREFIX: ${{ github.workspace }}\qt-static
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 工具链缓存：w64devkit(~100MB) + ninja，避免每次下载
+      - name: Cache toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}\w64devkit
+            ${{ github.workspace }}\ninja
+          key: toolchain-w64devkit-1.23.0-ninja-1.12.1-${{ runner.os }}
+
       - name: Download w64devkit (MinGW gcc 13)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-1.23.0.zip" -OutFile w64devkit.zip
           Expand-Archive w64devkit.zip -DestinationPath "$env:GITHUB_WORKSPACE" -Force
 
+      # w64devkit v1.23.0 不包含 ninja，单独下载放入其 bin
       - name: Download ninja (for w64devkit v1.23.0)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip" -OutFile ninja.zip
           Expand-Archive ninja.zip -DestinationPath "$env:GITHUB_WORKSPACE\ninja" -Force
           Copy-Item "$env:GITHUB_WORKSPACE\ninja\ninja.exe" "$env:GITHUB_WORKSPACE\w64devkit\bin\ninja.exe" -Force
 
-      # 恢复 master 分支上保存的 Qt 缓存（tag 触发时也能读取 master 缓存）
-      - name: Cache Qt sources
-        id: cache-qt-src
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE\w64devkit\bin\gcc.exe" --version | Select-Object -First 1
+          if (-not (Test-Path "$env:GITHUB_WORKSPACE\w64devkit\bin\ninja.exe")) { throw "ninja missing" }
+
+      # 解压仓库内置预编译静态 Qt（Qt 6.8.2，仅保留本项目所需模块）
+      # build_static.bat 检测到 libQt6Core.a 已存在会跳过解压步骤
+      - name: Extract bundled static Qt
+        shell: pwsh
+        run: |
+          $prefix = "$env:GITHUB_WORKSPACE\qt-static"
+          if (-not (Test-Path "$prefix\lib\libQt6Core.a")) {
+            $zip = "$env:GITHUB_WORKSPACE\prebuilt\qt-static-6.8.2-win64.zip"
+            if (-not (Test-Path $zip)) { throw "bundled static Qt package missing: $zip" }
+            Write-Host "Extracting $zip ..."
+            New-Item -ItemType Directory -Force -Path $prefix | Out-Null
+            Expand-Archive -LiteralPath $zip -DestinationPath $prefix -Force
+          }
+          foreach ($lib in 'libQt6Core.a','libQt6Gui.a','libQt6Widgets.a','libQt6Network.a','libQt6SerialPort.a','libQt6Core5Compat.a') {
+            if (-not (Test-Path "$prefix\lib\$lib")) { throw "missing static Qt lib: $lib" }
+          }
+          Write-Host "Static Qt ready at $prefix"
+
+      # app 构建目录缓存：命中后 ninja 只重编变化的源文件
+      # key 含源码 hash：源码变化时拿新 key，restore-keys 仍会恢复上次的 .obj 做增量
+      # 注意：更新 prebuilt Qt 包或 Qt 构建参数时，把 v3 升版本号
+      - name: Cache app build dir
+        id: cache-app-build
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ github.workspace }}\qt-src\qtbase
-            ${{ github.workspace }}\qt-src\qt5compat
-            ${{ github.workspace }}\qt-src\qtserialport
-          key: qt-src-6.8.2-${{ runner.os }}
+          path: ${{ github.workspace }}\cpp\build_static
+          key: app-build-6.8.2-v3-${{ runner.os }}-${{ hashFiles('cpp/CMakeLists.txt', 'cpp/resources.qrc', 'cpp/src/**') }}
+          restore-keys: |
+            app-build-6.8.2-v3-${{ runner.os }}-
 
-      - name: Cache static Qt libs
-        id: cache-qt-static
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}\qt-static
-          key: qt-static-6.8.2-${{ runner.os }}-v3
-
-      # Qt 缓存命中时 build_static.bat 自动跳过 [3/6]-[5/6]，直接编译应用
       # 版本号：tag 触发时取 tag 名（去 v 前缀，如 v2.0.3 -> 2.0.3），
       # 分支触发(如 master)时从远程取最新 v* tag，取不到则 "dev"
       #
@@ -180,7 +128,9 @@ jobs:
         env:
           APP_VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          echo BUILD_START=%TIME%
           call cpp\build_static.bat
+          echo BUILD_END=%TIME%
 
       # 验证产物 SuperCOM.exe（无 UPX，Defender 干净）
       - name: Verify artifact
@@ -193,7 +143,6 @@ jobs:
           Write-Host "artifact OK: $($exe.Length) bytes (~20MB, no UPX, Defender clean)"
 
       # 非 tag 构建：更新固定的 "dev-build" 草稿 Release，页面可直接看到/下载
-      # 两个 exe（Actions artifact 强制打包成 zip，无法直接展示 exe，故用 draft release）。
       # 先删旧草稿(含其自动 tag)再重建，保证 Release 列表只有一个 Dev build 入口。
       - name: Delete old dev-build draft (if any)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

@@ -9,10 +9,10 @@ Windows 串口调试工具（**C++ / Qt6** 实现），模仿 SSCOM 软件功能
 
 | 路径 | 说明 |
 |------|------|
-| `cpp/` | C++/Qt6 源码工程（CMake 构建） |
-| `cpp/README.md` | 依赖要求、构建与部署说明 |
-| `cpp/dist/` | 动态链接版（exe + Qt 运行库文件夹，免安装） |
-| `cpp/dist_static/SuperCOM.exe` | **静态单文件版**（零依赖，一个 exe 拷贝即用，strip 后约 20MB，Defender 干净） |
+| `cpp/` | C++/Qt6 源码工程（CMake 构建，仅支持静态链接） |
+| `cpp/README.md` | 依赖要求、静态构建说明 |
+| `prebuilt/qt-static-6.8.2-win64.zip` | 预编译静态 Qt 6.8.2（MinGW x64），构建时自动解压使用 |
+| `cpp/dist_static/SuperCOM.exe` | **静态单文件版**（零依赖，一个 exe 拷贝即用，strip 后约 17MB，Defender 干净） |
 | `imgs/` | 应用图标与界面截图 |
 
 ## 功能特性

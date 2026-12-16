@@ -4,18 +4,19 @@ setlocal
 REM ============================================================
 REM  SuperCOM - one-click static single-file build script
 REM
+REM  Uses the bundled prebuilt static Qt package
+REM  (prebuilt\qt-static-6.8.2-win64.zip); no Qt source build needed.
+REM
 REM  What it does:
-REM   1. Check MinGW toolchain (w64devkit)
-REM   2. If static Qt is not built yet: download sources and build
-REM      qtbase / qt5compat / qtserialport (first run only, ~15 min)
+REM   1. Check MinGW toolchain (w64devkit) and ninja
+REM   2. Extract prebuilt static Qt if not already installed
 REM   3. Build the app statically -> zero-dependency single exe
-REM   4. Completed steps are skipped automatically (incremental)
+REM   4. Copy to dist_static\SuperCOM.exe and strip
 REM
 REM  Overridable config (environment variables):
 REM    W64DEVKIT          MinGW toolchain dir
 REM                       (default: D:\dev\toolchains\w64devkit)
-REM    QT_SRC             Qt source dir (default: D:\dev\qt-src)
-REM    QT_STATIC_PREFIX   Qt static install dir
+REM    QT_STATIC_PREFIX   Static Qt install/extract dir
 REM                       (default: D:\dev\qt-static-6.8.2)
 REM ============================================================
 
@@ -23,7 +24,6 @@ set "QT_VERSION=6.8.2"
 
 REM ---------- paths ----------
 if "%W64DEVKIT%"=="" set "W64DEVKIT=D:\dev\toolchains\w64devkit"
-if "%QT_SRC%"=="" set "QT_SRC=D:\dev\qt-src"
 if "%QT_STATIC_PREFIX%"=="" set "QT_STATIC_PREFIX=D:\dev\qt-static-%QT_VERSION%"
 
 set "TOOLCHAIN_BIN=%W64DEVKIT%\bin"
@@ -33,8 +33,8 @@ echo.
 echo ==== SuperCOM static build ====
 echo.
 
-REM ---------- [1/6] toolchain check ----------
-echo [1/6] Checking MinGW toolchain...
+REM ---------- [1/4] toolchain check ----------
+echo [1/4] Checking MinGW toolchain...
 if not exist "%TOOLCHAIN_BIN%\gcc.exe" (
     echo   [ERROR] Toolchain not found: %TOOLCHAIN_BIN%
     echo   Please download w64devkit v1.23.0 and extract to %W64DEVKIT%:
@@ -47,8 +47,8 @@ set "CXX=%TOOLCHAIN_BIN%\g++.exe"
 "%TOOLCHAIN_BIN%\gcc.exe" --version 2>nul | findstr /b "gcc"
 
 REM ---------- ninja detection ----------
-REM w64devkit v1.23.0 does NOT ship ninja; the app build hardcodes a ninja path,
-REM so fall back to a ninja found on PATH (e.g. GitHub Actions runner provides one).
+REM w64devkit v1.23.0 does NOT ship ninja; fall back to a ninja on PATH
+REM (e.g. GitHub Actions runner provides one).
 set "NINJA="
 if exist "%TOOLCHAIN_BIN%\ninja.exe" set "NINJA=%TOOLCHAIN_BIN%\ninja.exe"
 if not defined NINJA for /f "delims=" %%i in ('where ninja 2^>nul') do if not defined NINJA set "NINJA=%%i"
@@ -58,163 +58,36 @@ if not defined NINJA (
 )
 echo   [OK] ninja: %NINJA%
 
-REM ---------- static Qt ready? ----------
+REM ---------- [2/4] static Qt (prebuilt package) ----------
+echo.
+echo [2/4] Preparing static Qt...
 set "QT_CORE=%QT_STATIC_PREFIX%\lib\libQt6Core.a"
-set "QT_CORE5=%QT_STATIC_PREFIX%\lib\libQt6Core5Compat.a"
-set "QT_SERIAL=%QT_STATIC_PREFIX%\lib\libQt6SerialPort.a"
+set "PREBUILT_QT_ZIP=%APP_DIR%..\prebuilt\qt-static-%QT_VERSION%-win64.zip"
 
-if exist "%QT_CORE%" if exist "%QT_CORE5%" if exist "%QT_SERIAL%" (
-    echo   [SKIP] Static Qt already installed: %QT_STATIC_PREFIX%
-    if "%QT_ONLY%"=="1" (
-        echo   [QT_ONLY] Static Qt libs already present; app build skipped.
-        exit /b 0
-    )
-    goto build_app
-)
-
-REM ---------- [2/6] sources ----------
-echo.
-echo [2/6] Preparing Qt %QT_VERSION% sources (first run, needs network ~2 min)...
-if not exist "%QT_SRC%\qtbase" (
-    git clone --depth 1 --branch v%QT_VERSION% https://github.com/qt/qtbase.git "%QT_SRC%\qtbase"
-    if errorlevel 1 (
-        echo   [ERROR] failed to download qtbase
-        exit /b 1
-    )
-)
-if not exist "%QT_SRC%\qt5compat" (
-    git clone --depth 1 --branch v%QT_VERSION% https://github.com/qt/qt5compat.git "%QT_SRC%\qt5compat"
-    if errorlevel 1 (
-        echo   [ERROR] failed to download qt5compat
-        exit /b 1
-    )
-)
-if not exist "%QT_SRC%\qtserialport" (
-    git clone --depth 1 --branch v%QT_VERSION% https://github.com/qt/qtserialport.git "%QT_SRC%\qtserialport"
-    if errorlevel 1 (
-        echo   [ERROR] failed to download qtserialport
-        exit /b 1
-    )
-)
-echo   [OK] sources ready
-
-set "JOBS=%NUMBER_OF_PROCESSORS%"
-if "%JOBS%"=="" set "JOBS=8"
-
-REM ---------- 并行静态库归档冲突根治 ----------
-REM w64devkit v1.23.0 使用的 MinGW-w64 运行时 mkstemp 用 rand() 生成临时文件名，
-REM 多个 ar/ranlib 同时对同一目录(lib\)写库时会撞名，报
-REM   ranlib.exe: could not create temporary file whilst writing archive: Permission denied
-REM （MinGW-w64 12+/w64devkit v2+ 改用 rand_s 后已修复）。
-REM 这里给 CMake/Ninja 加 link job pool=1：只串行化静态库 ar/ranlib 归档，
-REM 编译任务仍然全并行；配合 ninja 失败自动重试兜底（见文件末尾 :build_ninja）。
-
-REM ---------- [3/6] qtbase ----------
-REM 体积优化：-optimize-size(Release 用 -Os) + -ffunction-sections/-fdata-sections
-REM (让静态库每个函数/数据独立成段，应用链接 --gc-sections 时才能剔除未用代码)
-REM 注意：Qt 6 configure 是 CMake 包装器，不透传 qmake 变量；用 "--" 分隔符后
-REM       传 CMake 参数（官方支持，见 configure-options 文档）。
-REM v3 追加 feature 裁剪（串口工具用不到的能力，进一步瘦身）：
-REM   -no-feature-udpsocket   更新下载只走 HTTP/HTTPS(TCP)，不用 QUdpSocket
-REM   -no-feature-jpeg        resources 只有 PNG/ICO，不需要 JPEG 解码
-REM   (sctp/dtls 默认已关闭: sctp AUTODETECT=OFF，dtls 依赖 OpenSSL 而 Windows 用 schannel)
 if not exist "%QT_CORE%" (
-    echo.
-    echo [3/6] Building static qtbase, first run ~12 min, please wait...
-    if not exist "%QT_SRC%\qtbase-static-build" mkdir "%QT_SRC%\qtbase-static-build"
-    pushd "%QT_SRC%\qtbase-static-build"
-    call "%QT_SRC%\qtbase\configure.bat" -static -release -opensource -confirm-license -prefix "%QT_STATIC_PREFIX%" -nomake examples -nomake tests -no-opengl -no-dbus -no-feature-vulkan -no-feature-udpsocket -no-feature-jpeg -optimize-size -- "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qtbase configure failed, see log above
+    if not exist "%PREBUILT_QT_ZIP%" (
+        echo   [ERROR] Prebuilt static Qt package missing: %PREBUILT_QT_ZIP%
         exit /b 1
     )
-    call :build_ninja
+    echo   [INFO] Extracting bundled prebuilt static Qt to %QT_STATIC_PREFIX% ...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force -Path $env:QT_STATIC_PREFIX | Out-Null; Expand-Archive -LiteralPath $env:PREBUILT_QT_ZIP -DestinationPath $env:QT_STATIC_PREFIX -Force"
     if errorlevel 1 (
-        popd
-        echo   [ERROR] qtbase build failed
+        echo   [ERROR] failed to extract prebuilt static Qt
         exit /b 1
     )
-    cmake --install .
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qtbase install failed
-        exit /b 1
-    )
-    popd
-    echo   [OK] qtbase installed
 )
 
-REM ---------- [4/6] qt5compat ----------
-if not exist "%QT_CORE5%" (
-    echo.
-    echo [4/6] Building static qt5compat...
-    if not exist "%QT_SRC%\qt5compat-static-build" mkdir "%QT_SRC%\qt5compat-static-build"
-    pushd "%QT_SRC%\qt5compat-static-build"
-    cmake -S "%QT_SRC%\qt5compat" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qt5compat configure failed
+for %%L in (libQt6Core.a libQt6Gui.a libQt6Widgets.a libQt6Network.a libQt6SerialPort.a libQt6Core5Compat.a) do (
+    if not exist "%QT_STATIC_PREFIX%\lib\%%L" (
+        echo   [ERROR] missing static Qt lib: %QT_STATIC_PREFIX%\lib\%%L
         exit /b 1
     )
-    call :build_ninja
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qt5compat build failed
-        exit /b 1
-    )
-    cmake --install .
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qt5compat install failed
-        exit /b 1
-    )
-    popd
-    echo   [OK] qt5compat installed
 )
+echo   [OK] Static Qt ready: %QT_STATIC_PREFIX%
 
-REM ---------- [5/6] qtserialport ----------
-if not exist "%QT_SERIAL%" (
-    echo.
-    echo [5/6] Building static qtserialport...
-    if not exist "%QT_SRC%\qtserialport-static-build" mkdir "%QT_SRC%\qtserialport-static-build"
-    pushd "%QT_SRC%\qtserialport-static-build"
-    cmake -S "%QT_SRC%\qtserialport" -B . -G Ninja -DCMAKE_PREFIX_PATH="%QT_STATIC_PREFIX%" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections" "-DCMAKE_JOB_POOLS=link=1" "-DCMAKE_JOB_POOL_LINK=link"
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qtserialport configure failed
-        exit /b 1
-    )
-    call :build_ninja
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qtserialport build failed
-        exit /b 1
-    )
-    cmake --install .
-    if errorlevel 1 (
-        popd
-        echo   [ERROR] qtserialport install failed
-        exit /b 1
-    )
-    popd
-    echo   [OK] qtserialport installed
-)
-
-REM ---------- QT_ONLY mode ----------
-REM When QT_ONLY=1, stop here (static Qt libs built, app build skipped).
-REM Used by CI to cache the Qt static libs in a dedicated job so a later
-REM app-build failure does not force a full Qt rebuild next time.
-if "%QT_ONLY%"=="1" (
-    echo.
-    echo [QT_ONLY] Static Qt libs ready; app build skipped.
-    exit /b 0
-)
-
-REM ---------- [6/6] build app ----------
-:build_app
+REM ---------- [3/4] build app ----------
 echo.
-echo [6/6] Building app (static)...
+echo [3/4] Building app (static)...
 if "%APP_VERSION%"=="" set "APP_VERSION=dev"
 echo   [INFO] APP_VERSION=%APP_VERSION%
 pushd "%APP_DIR%"
@@ -232,15 +105,17 @@ if errorlevel 1 (
 )
 popd
 
-REM ---------- output: 单产物（无 UPX） ----------
+REM ---------- [4/4] output: single exe (no UPX) + strip ----------
 REM 说明: UPX 加壳会触发 Microsoft Defender 启发式误报 (Wacatac/PUA 规则)，
 REM       实测会被 Defender 直接报毒删除，故不再启用 UPX，仅产出 strip 版。
+echo.
+echo [4/4] Copying and shrinking exe (strip)...
 if not exist "%APP_DIR%dist_static" mkdir "%APP_DIR%dist_static"
 copy /y "%APP_DIR%build_static\SuperCOM.exe" "%APP_DIR%dist_static\SuperCOM.exe" >nul
-
-REM ---------- [7/7] shrink: strip symbols ----------
-echo.
-echo [7/7] Shrinking exe (strip)...
+if errorlevel 1 (
+    echo   [ERROR] copy to dist_static failed
+    exit /b 1
+)
 "%TOOLCHAIN_BIN%\strip.exe" -s "%APP_DIR%dist_static\SuperCOM.exe"
 if errorlevel 1 echo   [WARN] strip failed, skipping (exe stays unstripped)
 
@@ -251,26 +126,5 @@ echo  Single-file exe: %APP_DIR%dist_static\SuperCOM.exe
 for %%A in ("%APP_DIR%dist_static\SuperCOM.exe") do echo  Size: %%~zA bytes
 echo  (zero-dependency, runs on any 64-bit Win10/11)
 echo ============================================================
-goto :build_static_done
-
-REM ---------- ninja 执行（失败自动重试，避免 MinGW ar/ranlib 偶发冲突） ----------
-:build_ninja
-setlocal
-set "NINJA_TRY=1"
-:ninja_retry
-"%NINJA%" -j%JOBS%
-if not errorlevel 1 (
-    endlocal
-    exit /b 0
-)
-if %NINJA_TRY% GEQ 3 (
-    endlocal
-    exit /b 1
-)
-echo   [WARN] Ninja 失败（可能是 MinGW ar/ranlib 并行临时文件冲突），重试第 %NINJA_TRY% 次...
-set /a NINJA_TRY+=1
-goto ninja_retry
-
-:build_static_done
 endlocal
 exit /b 0

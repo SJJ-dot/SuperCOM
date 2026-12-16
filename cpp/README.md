@@ -3,34 +3,47 @@
 Windows 串口调试工具，功能与原 PySide6 版（`../sjj_com_tool.py`）完全一致：
 模仿 SSCOM 软件功能，增加接收区滚动暂停、字符编码切换、搜索、筛选功能。
 
-## 环境依赖
+## 环境依赖（仅静态链接）
 
 | 项目 | 要求 |
 |------|------|
-| Qt | **6.5 及以上**（需安装组件：Widgets、SerialPort、Network、Core5Compat） |
-| 编译器 | MSVC 2019+（推荐）或 MinGW 11+（64 位） |
-| CMake | 3.16+ |
+| Qt | **Qt 6.8.2 静态库（MinGW x64）**：使用仓库内置 `prebuilt/qt-static-6.8.2-win64.zip`，无需另装 Qt |
+| 编译器 | MinGW-w64 GCC 13.x（64 位，GitHub Actions 使用 w64devkit v1.23.0） |
+| 构建工具 | CMake 3.16+、Ninja |
 | 操作系统 | Windows 10/11（DWM 阴影/圆角仅 Windows 生效） |
 
-> Core5Compat 组件提供 `QTextCodec`，用于 GBK/GB2312 等编码转换。
-> 安装 Qt 时在组件列表中勾选 **Qt 5 Compatibility Module** 即可。
+> 工程**只支持静态链接 Qt**，已移除动态库构建/部署配置；若检测到动态 Qt，CMake 会直接报错。
+> 静态包已包含 Widgets、SerialPort、Network、Core5Compat 及其依赖。
 
-## 构建
+## 构建（静态单文件）
 
-```bash
-# 在 cpp 目录下执行
-cmake -S . -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.8.0/mingw_64"
-cmake --build build --config Release
+一键脚本（推荐，本地与 CI 通用）：
+
+```bat
+cd cpp
+build_static.bat
 ```
 
-- MSVC 请把 `-DCMAKE_PREFIX_PATH` 指向 `C:/Qt/6.8.0/msvc2019_64`。
-- 生成的可执行文件在 `build/` 下：`SuperCOM.exe`。
-- 可指定版本号注入（GitHub Actions 打包用）：`-DAPP_VERSION=v1.0.1`。
-- 运行需要 Qt 运行库（把 `C:/Qt/.../bin` 加入 PATH，或用 windeployqt 部署）：
+脚本流程：
+1. 检查 MinGW 工具链（`W64DEVKIT`，默认 `D:\dev\toolchains\w64devkit`）与 ninja；
+2. 若 `QT_STATIC_PREFIX`（默认 `D:\dev\qt-static-6.8.2`）下没有静态 Qt，则自动解压仓库自带的 `prebuilt\qt-static-6.8.2-win64.zip`；
+3. 仅编译本项目 `src/` 源码并静态链接，输出 `dist_static\SuperCOM.exe`（strip 后约 17 MB）。
+
+手动 CMake 流程（静态 Qt 前缀需先解压好）：
 
 ```bash
-C:/Qt/6.8.0/mingw_64/bin/windeployqt.exe build/SuperCOM.exe
+# 例：先解压 prebuilt/qt-static-6.8.2-win64.zip 到 cpp/qt-static
+cmake -S . -B build_static -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=<qt-static 解压目录> \
+  -DCMAKE_CXX_COMPILER=<w64devkit>/bin/g++.exe -DCMAKE_MAKE_PROGRAM=<w64devkit>/bin/ninja.exe \
+  -DAPP_VERSION=dev
+cmake --build build_static
 ```
+
+- 产物：`build_static/SuperCOM.exe`（strip 后输出到 `dist_static/SuperCOM.exe`）。
+- 可通过 `-DAPP_VERSION=2.0.3` 注入版本号（GitHub Actions 打包使用）。
+- 不再需要 `windeployqt` 或随附 Qt DLL，exe 只依赖 Windows 系统 DLL。
+- 仓库内 `prebuilt/qt-static-6.8.2-win64.zip` 是用官方 Qt 6.8.2 源码按 `build_static.bat` 中配置编译的产物（未修改 Qt 源码）；仅升级 Qt 或调整编译参数时才需要重编并替换该包，同时把 workflow 中 `app-build-6.8.2-v3` 的版本号递增。
 
 ## 目录结构
 
@@ -72,57 +85,17 @@ cpp/
   （如 `SuperCOM.exe` → `SuperCOM_config.json`；取不到 exe 名时回退 `SuperCOM_config.json`），
   字段名与原版一致，可直接继承已保存的配置。
 
-## 静态单文件构建（零依赖 exe）
+## 静态单文件构建说明（唯一构建方式）
 
-**一键脚本**：双击 `build_static.bat` 即可（自动检查工具链 → 首次自动编译静态 Qt → 静态编译应用 → 输出 `dist_static\SuperCOM.exe`）。
-已完成的步骤自动跳过（增量构建，再次运行约 1 分钟）。可通过环境变量覆盖路径：
-`W64DEVKIT`（工具链目录）、`QT_SRC`（源码目录）、`QT_STATIC_PREFIX`（静态 Qt 安装目录）。
+`build_static.bat` 的环境变量覆盖项：`W64DEVKIT`（工具链目录）、`QT_STATIC_PREFIX`（静态 Qt 解压/安装目录）。
 
-手动流程（Qt 官方没有预编译的 MinGW 静态包，需自行编译，`build_static.bat` 已封装以下步骤）：
+- 仓库自带 `prebuilt/qt-static-6.8.2-win64.zip`，脚本只负责解压并编译应用，不包含编译 Qt 源码的步骤。
+- 产物 `dist_static/SuperCOM.exe`（strip 后约 17 MB）为**纯静态链接**：
+  `objdump -p` 确认只依赖 Windows 系统 DLL（KERNEL32/USER32/GDI32/WS2_32/SETUPAPI 等），
+  无任何 Qt / libgcc / libstdc++ / winpthread DLL，可单独拷贝到任意 Windows 10/11 运行。
+- strip 使用工具链自带 `strip.exe`，无条件执行；不使用 UPX（UPX 加壳会触发 Defender 启发式误报）。
+- 所有本地测试与 CI 测试均使用静态构建产物 `dist_static/SuperCOM.exe`（或 `build_static/SuperCOM.exe`），不再使用动态构建。
+- 升级 Qt 版本或调整 Qt 编译参数时，需离线重编静态 Qt 并替换 `prebuilt/qt-static-6.8.2-win64.zip`（脚本不负责该步骤）。
 
-```bash
-# 1) 下载源码
-git clone --depth 1 --branch v6.8.2 https://github.com/qt/qtbase.git
-git clone --depth 1 --branch v6.8.2 https://github.com/qt/qt5compat.git
-git clone --depth 1 --branch v6.8.2 https://github.com/qt/qtserialport.git
-
-# 2) 编译静态 qtbase（shadow build，约 12 分钟）
-mkdir qtbase-static-build && cd qtbase-static-build
-export CC=D:/.../gcc.exe CXX=D:/.../g++.exe   # w64devkit 的 gcc
-../qtbase/configure.bat -static -release -opensource -confirm-license \
-  -prefix D:/dev/qt-static-6.8.2 -nomake examples -nomake tests \
-  -no-opengl -no-dbus -no-feature-vulkan
-ninja -j 8 && cmake --install .
-
-# 3) 静态编译 qt5compat / qtserialport（-DCMAKE_PREFIX_PATH 指向静态 Qt）
-cmake -S ../qt5compat  -B . -G Ninja -DCMAKE_PREFIX_PATH=D:/dev/qt-static-6.8.2 \
-  -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release && ninja && cmake --install .
-# qtserialport 同理
-
-# 4) 静态编译应用（CMakeLists 检测到静态 Qt 后自动链接插件并加 -static）
-cmake -S . -B build_static -G Ninja -DCMAKE_PREFIX_PATH=D:/dev/qt-static-6.8.2 \
-  -DCMAKE_CXX_COMPILER=D:/.../g++.exe -DCMAKE_MAKE_PROGRAM=D:/.../ninja.exe
-cmake --build build_static
-```
-
-产物 `build_static/SuperCOM.exe`（约 48MB 未压缩）为**纯静态链接**：
-`objdump -p` 确认只依赖 Windows 系统 DLL（KERNEL32/USER32/GDI32/WS2_32/SETUPAPI 等），
-无任何 Qt / libgcc / libstdc++ / winpthread DLL，可单独拷贝到任意 Windows 10/11 运行。
-
-### 一键脚本自动瘦身（strip）
-
-`build_static.bat` 构建完成后自动执行 strip（步骤 [7/7]），输出到 `dist_static/`：
-
-| 阶段 | 体积 |
-|------|------|
-| 编译产物（未 strip） | ~48 MB |
-| strip 去符号 | **~20 MB** |
-
-- strip 用工具链自带的 `strip.exe`，无条件执行
-- ⚠️ 不再使用 UPX 压缩：UPX 加壳的 exe 会触发 Microsoft Defender 启发式误报
-  （Wacatac/PUA 规则，无签名 + 加壳的组合极易被报毒删除），实测确认后已移除。
-
-> 注意：Qt 6.8 的样式插件已从 Vista 风格改为 ModernWindows 风格；
-> 静态导入插件逻辑在 `main.cpp`（`SUPERCOM_STATIC_BUILD` 宏）与 CMakeLists 中自动处理。
-- 本机未安装 Qt 时无法直接编译；如需在 CI 中构建，参考 `.github/workflows` 中
-  PySide6 版的打包流程改为 Qt6 CMake 即可。
+> 注意：Qt 6.8 的样式插件为 ModernWindows 风格；
+> 静态导入插件逻辑在 `main.cpp`（`SUPERCOM_STATIC_BUILD` 宏）与 `CMakeLists.txt` 中处理。
