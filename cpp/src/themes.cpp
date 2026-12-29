@@ -16,6 +16,7 @@ ThemeColors themeDark() {
     t["edit_bg"]         = QStringLiteral("#181825");       // 接收/发送区背景
     t["edit_send_bg"]    = QStringLiteral("#181825");       // 发送框专用背景（与 edit_bg 同）
     t["edit_fg"]         = QStringLiteral("#CDD6F4");
+    t["recv_text"]       = QStringLiteral("#179299");   // 接收内容（青蓝，与「发送文件」按钮同色）
     t["edit_sel"]        = QStringLiteral("rgba(69,71,90,200)");
     t["tab_pane"]        = QStringLiteral("#1E1E2E");
     t["tab_sel_bg"]      = QStringLiteral("#313244");
@@ -72,6 +73,7 @@ ThemeColors themeLight() {
     t["edit_bg"]         = QStringLiteral("#FFFFFF");
     t["edit_send_bg"]    = QStringLiteral("#EFF1F5");       // 发送框专用背景（浅色主题）
     t["edit_fg"]         = QStringLiteral("#4C4F69");
+    t["recv_text"]       = QStringLiteral("#179299");   // 接收内容（青蓝，与「发送文件」按钮同色）
     t["edit_sel"]        = QStringLiteral("rgba(188,192,204,180)");
     t["tab_pane"]        = QStringLiteral("#EFF1F5");
     t["tab_sel_bg"]      = QStringLiteral("#FFFFFF");

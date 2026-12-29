@@ -2008,16 +2008,18 @@ void SerialTool::appendToView(QVector<Record>& recs) {
     cursor.beginEditBlock();
     const QColor accent(m_themeC.value(QStringLiteral("accent")));
     const QColor editFg(m_themeC.value(QStringLiteral("edit_fg")));
+    const QColor recvColor(m_themeC.value(QStringLiteral("recv_text")));
     for (const auto& r : recs) {
         const auto parts = renderParts(r);
+        const bool isRx = r.kind == QStringLiteral("rx");
         if (!parts.first.isEmpty()) {
             QTextCharFormat fmt;
-            fmt.setForeground(accent);
+            fmt.setForeground(isRx ? recvColor : accent);
             fmt.setFontWeight(QFont::Bold);
             cursor.insertText(parts.first, fmt);
         }
         QTextCharFormat plain;
-        plain.setForeground(editFg);
+        plain.setForeground(isRx ? recvColor : editFg);
         plain.setFontWeight(QFont::Normal);
         cursor.setCharFormat(plain);
         cursor.insertText(parts.second);
@@ -2052,6 +2054,7 @@ void SerialTool::refreshView() {
     const bool filt = m_btnFilter->isChecked();
     const QColor accent(m_themeC.value(QStringLiteral("accent")));
     const QColor editFg(m_themeC.value(QStringLiteral("edit_fg")));
+    const QColor recvColor(m_themeC.value(QStringLiteral("recv_text")));
     m_txtRecv->blockSignals(true);
     m_txtRecv->clear();
     QTextCursor cursor = m_txtRecv->textCursor();
@@ -2064,14 +2067,15 @@ void SerialTool::refreshView() {
         if (filt && !searchMatch(rendered))
             continue;
         const auto parts = renderParts(r);
+        const bool isRx = r.kind == QStringLiteral("rx");
         if (!parts.first.isEmpty()) {
             QTextCharFormat fmt;
-            fmt.setForeground(accent);
+            fmt.setForeground(isRx ? recvColor : accent);
             fmt.setFontWeight(QFont::Bold);
             cursor.insertText(parts.first, fmt);
         }
         QTextCharFormat plain;
-        plain.setForeground(editFg);
+        plain.setForeground(isRx ? recvColor : editFg);
         plain.setFontWeight(QFont::Normal);
         cursor.setCharFormat(plain);
         cursor.insertText(parts.second + QStringLiteral("\n"));
